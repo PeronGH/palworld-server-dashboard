@@ -13,7 +13,37 @@ env:
   REGISTRY: ghcr.io
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Type-check frontend
+        run: bun run typecheck
+
+      # main.go embeds the frontend export, which only the image build produces.
+      - name: Vet and test backend
+        run: |
+          go vet ./internal/...
+          go test ./internal/...
+
   build-and-push:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
