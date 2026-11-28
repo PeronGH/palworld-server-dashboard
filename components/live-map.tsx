@@ -83,11 +83,13 @@ function toMapPosition([worldX, worldY]: [number, number], bounds: MapBounds): [
   return [x, y]
 }
 
-function fromMapPosition([mapX, mapY]: [number, number], bounds: MapBounds): [string, string] {
+// The coordinates the game itself shows on its map: world units scaled by 459
+// around a fixed origin, with the axes swapped.
+function toInGameCoordinates([mapX, mapY]: [number, number], bounds: MapBounds): [string, string] {
   const worldX = ((mapX + 256) * (bounds[0] - bounds[2])) / 256 + bounds[2]
   const worldY = (mapY * (bounds[1] - bounds[3])) / 256 + bounds[3]
 
-  return [worldX.toFixed(2), worldY.toFixed(2)]
+  return [Math.round((worldY - 158000) / 459).toString(), Math.round((worldX + 123888) / 459).toString()]
 }
 
 function toMapFraction(position: [number, number], bounds: MapBounds): MapFraction {
@@ -192,7 +194,7 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
   const statusLabel = source?.statusLabel ?? connectionStatus
   const refreshIntervalMs = source?.refreshIntervalMs ?? REFRESH_INTERVAL_MS
   const canRefresh = !!source || !!config
-  const [mousePosition, setMousePosition] = useState<[string, string]>(['0.00', '0.00'])
+  const [mousePosition, setMousePosition] = useState<[string, string]>(['0', '0'])
   // Layer toggles persist across reloads (owner order 2026-07-10)
   const readLayer = (key: string, fallback: boolean) => {
     if (typeof window === 'undefined') return fallback
@@ -641,7 +643,7 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
       const size = MAP_BASIS * view.scale
       const fx = clamp((point.x - view.tx) / size, 0, 1)
       const fy = clamp((point.y - view.ty) / size, 0, 1)
-      const next = fromMapPosition([-fy * 256, fx * 256], activeBounds)
+      const next = toInGameCoordinates([-fy * 256, fx * 256], activeBounds)
       setMousePosition((cur) => (cur[0] === next[0] && cur[1] === next[1] ? cur : next))
 
       const hit = labelBoxesRef.current.find(
@@ -771,7 +773,7 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
 
           <div className="flex h-10 items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-3">
             <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Cursor</span>
-            <span className="inline-block w-[24ch] text-right font-mono text-xs tabular-nums text-foreground">
+            <span className="inline-block w-[13ch] text-right font-mono text-xs tabular-nums text-foreground">
               {mousePosition[0]}, {mousePosition[1]}
             </span>
           </div>
