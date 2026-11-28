@@ -1,0 +1,362 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/fstest"
+	"time"
+)
+
+func testConfig(t *testing.T) Config {
+	t.Helper()
+	dir := t.TempDir()
+	return Config{
+		Host:                   "127.0.0.1",
+		Port:                   "0",
+		PanelAuthFile:          filepath.Join(dir, "panel-auth.json"),
+		PanelInitialAdminPass:  "admin-secret",
+		PanelInitialModPass:    "mod-secret",
+		PalworldRestURL:        "http://127.0.0.1:8212",
+		PalworldAdminPassword:  "game-secret",
+		PublicViewEnabled:      false,
+		PublicViewCacheSeconds: 10,
+		FpsHistoryFile:         filepath.Join(dir, "fps-history.json"),
+		PlayerActivityFile:     filepath.Join(dir, "player-activity.json"),
+		RestartRequestPath:     filepath.Join(dir, "restart.request"),
+	}
+}
+
+func TestAuthStoreAndPasswordUpdates(t *testing.T) {
+	cfg := testConfig(t)
+	store := NewAuthStore(cfg)
+
+	if got := store.VerifyTier("admin-secret"); got != TierAdmin {
+		t.Fatalf("expected admin, got %q", got)
+	}
+	if got := store.VerifyTier("mod-secret"); got != TierMod {
+		t.Fatalf("expected mod, got %q", got)
+	}
+	if got := store.VerifyTier("wrong"); got != TierInvalid {
+		t.Fatalf("expected invalid, got %q", got)
+	}
+	if !store.IsModEnabled() {
+		t.Fatal("expected mod tier enabled")
+	}
+
+	if err := store.SetAdminPassword("new-admin-pw"); err != nil {
+		t.Fatalf("SetAdminPassword: %v", err)
+	}
+	if got := store.VerifyTier("admin-secret"); got != TierInvalid {
+		t.Fatalf("old admin password should fail after change, got %q", got)
+	}
+	if got := store.VerifyTier("new-admin-pw"); got != TierAdmin {
+		t.Fatalf("new admin password should work, got %q", got)
+	}
+
+	// Reload from disk to verify persistence and scrypt format.
+	reloaded := NewAuthStore(cfg)
+	if got := reloaded.VerifyTier("new-admin-pw"); got != TierAdmin {
+		t.Fatalf("reloaded store did not verify admin password: %q", got)
+	}
+
+	if err := reloaded.SetModPassword(nil); err != nil {
+		t.Fatalf("SetModPassword(nil): %v", err)
+	}
+	if reloaded.IsModEnabled() {
+		t.Fatal("expected mod tier disabled")
+	}
+	if got := reloaded.VerifyTier("mod-secret"); got != TierInvalid {
+		t.Fatalf("disabled mod password should fail, got %q", got)
+	}
+}
+
+func TestModTierAllowlistAndTraversalDefense(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"path":"` + r.URL.Path + `"}`))
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(t)
+	cfg.PalworldRestURL = upstream.URL
+	srv := New(cfg, nil)
+	h := srv.Handler()
+
+	// Allowed for mod
+	req := httptest.NewRequest(http.MethodGet, "/api/palworld/players", nil)
+	req.Header.Set(adminPasswordHeader, "mod-secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mod GET players expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Blocked for mod: shutdown, settings, encoded traversal, and literal traversal
+	blocked := []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPost, "/api/palworld/shutdown"},
+		{http.MethodGet, "/api/palworld/settings"},
+		{http.MethodPost, "/api/palworld/players%2F..%2Fshutdown"},
+	}
+	for _, tc := range blocked {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set(adminPasswordHeader, "mod-secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("mod %s %s expected 403, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Go ServeMux redirects uncleaned '..' paths; following the redirect still 403s.
+	req = httptest.NewRequest(http.MethodPost, "/api/palworld/kick/../shutdown", nil)
+	req.Header.Set(adminPasswordHeader, "mod-secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTemporaryRedirect {
+		t.Fatalf("expected 307 canonical redirect for .. path, got %d", rec.Code)
+	}
+	req = httptest.NewRequest(http.MethodPost, rec.Header().Get("Location"), nil)
+	req.Header.Set(adminPasswordHeader, "mod-secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("followed redirect expected 403, got %d", rec.Code)
+	}
+
+	// Admin can reach settings
+	req = httptest.NewRequest(http.MethodGet, "/api/palworld/settings", nil)
+	req.Header.Set(adminPasswordHeader, "admin-secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin GET settings expected 200, got %d", rec.Code)
+	}
+}
+
+func TestRateLimiterLockout(t *testing.T) {
+	rl := NewRateLimiter(false)
+	now := time.Now()
+	rl.now = func() time.Time { return now }
+
+	for i := range 4 {
+		rl.RecordFailure("local")
+		now = now.Add(2 * time.Second)
+		if i < 3 && rl.IsLockedOut("local") {
+			t.Fatalf("locked out too early at failure %d", i+1)
+		}
+	}
+	if !rl.IsLockedOut("local") {
+		t.Fatal("expected lockout after 4 failures")
+	}
+
+	now = now.Add(5 * time.Minute)
+	if rl.IsLockedOut("local") {
+		t.Fatal("expected lockout to expire after window")
+	}
+}
+
+func TestPublicViewAllowlistAnonymizeAndSingleFlight(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		time.Sleep(25 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/api/info":
+			_, _ = w.Write([]byte(`{"servername":"Pal","description":"Desc","version":"1.0","worldguid":"SECRET-GUID"}`))
+		case "/v1/api/metrics":
+			_, _ = w.Write([]byte(`{"serverfps":60,"currentplayernum":1,"maxplayernum":32,"serverframetime":16.5,"uptime":100,"days":5,"basecampnum":2}`))
+		case "/v1/api/players":
+			_, _ = w.Write([]byte(`{"players":[{"name":"Alice","userId":"steam_123","ip":"1.2.3.4","ping":20,"level":42,"location_x":10,"location_y":20}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer upstream.Close()
+
+	cfg := testConfig(t)
+	cfg.PalworldRestURL = upstream.URL
+	cfg.PublicViewEnabled = true
+	cfg.PublicViewAnonymize = true
+
+	srv := New(cfg, nil)
+	h := srv.Handler()
+
+	// Fire 5 concurrent requests: single-flight should coalesce into 1 upstream batch (3 calls).
+	var wg sync.WaitGroup
+	bodies := make([]string, 5)
+	for i := range 5 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := httptest.NewRequest(http.MethodGet, "/api/public-view", nil)
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				t.Errorf("req %d expected 200, got %d", idx, rec.Code)
+			}
+			bodies[idx] = rec.Body.String()
+		}(i)
+	}
+	wg.Wait()
+
+	if got := hits.Load(); got != 3 {
+		t.Fatalf("expected exactly 3 upstream calls via single-flight, got %d", got)
+	}
+
+	raw := bodies[0]
+	for _, secret := range []string{"SECRET-GUID", "1.2.3.4", "steam_123", "Alice"} {
+		if strings.Contains(raw, secret) {
+			t.Fatalf("public-view leaked sensitive value %q in %s", secret, raw)
+		}
+	}
+
+	var snap PublicSnapshot
+	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
+		t.Fatalf("unmarshal snapshot: %v", err)
+	}
+	if len(snap.Players) != 1 || !strings.HasPrefix(snap.Players[0].Name, "Player-") {
+		t.Fatalf("expected anonymized player name, got %+v", snap.Players)
+	}
+}
+
+func TestDiffPlayerActivity(t *testing.T) {
+	prev := []TrackedPlayer{
+		{Name: "Alice", UserID: "u1", PlayerID: "p1"},
+		{Name: "Bob", UserID: "u2", PlayerID: "p2"},
+	}
+	curr := []TrackedPlayer{
+		{Name: "Alice renamed", UserID: "u1", PlayerID: "p1"},
+		{Name: "Carol", UserID: "u3", PlayerID: "p3"},
+	}
+	got := DiffPlayerActivity(prev, curr, 123)
+	if len(got) != 2 || got[0] != (PlayerActivityEvent{Timestamp: 123, Type: "join", Name: "Carol"}) || got[1] != (PlayerActivityEvent{Timestamp: 123, Type: "leave", Name: "Bob"}) {
+		t.Fatalf("unexpected diff: %+v", got)
+	}
+}
+
+func TestChatParsingAndCRIStripping(t *testing.T) {
+	raw := strings.Join([]string{
+		"2026-07-01T10:00:00.000Z stdout F [2026-07-01 10:00:00] [LOG] Alice 127.0.0.1:1234 joined the server.",
+		"2026-07-01T10:01:00.000Z stdout F [2026-07-01 10:01:00] [CHAT] <Alice> hello world",
+		"2026-07-01T10:02:00.000Z stdout F [2026-07-01 10:02:00] [LOG] Alice left the server.",
+	}, "\n")
+	events := ParseChatEvents(StripCRIPrefixes(raw))
+	if len(events) != 3 {
+		t.Fatalf("expected 3 events, got %d: %+v", len(events), events)
+	}
+	if events[0].Type != "join" || events[0].Name != "Alice" {
+		t.Fatalf("unexpected join event: %+v", events[0])
+	}
+	if events[1].Type != "chat" || events[1].Name != "Alice" || events[1].Text != "hello world" {
+		t.Fatalf("unexpected chat event: %+v", events[1])
+	}
+	if events[2].Type != "leave" || events[2].Name != "Alice" {
+		t.Fatalf("unexpected leave event: %+v", events[2])
+	}
+}
+
+func TestServerRestartAndDemoMode(t *testing.T) {
+	cfg := testConfig(t)
+	srv := New(cfg, nil)
+	h := srv.Handler()
+
+	// Mod cannot restart
+	req := httptest.NewRequest(http.MethodPost, "/api/server-restart", bytes.NewBufferString(`{"waittime":60,"message":"Reboot"}`))
+	req.Header.Set(adminPasswordHeader, "mod-secret")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("mod restart expected 403, got %d", rec.Code)
+	}
+
+	// Admin writes restart request + cancel files
+	req = httptest.NewRequest(http.MethodPost, "/api/server-restart", bytes.NewBufferString(`{"waittime":60,"message":"Reboot"}`))
+	req.Header.Set(adminPasswordHeader, "admin-secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin restart expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(cfg.RestartRequestPath); err != nil {
+		t.Fatalf("expected restart request file: %v", err)
+	}
+
+	req = httptest.NewRequest(http.MethodDelete, "/api/server-restart", nil)
+	req.Header.Set(adminPasswordHeader, "admin-secret")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("admin cancel expected 200, got %d", rec.Code)
+	}
+	if _, err := os.Stat(cfg.RestartCancelPath()); err != nil {
+		t.Fatalf("expected restart cancel file: %v", err)
+	}
+}
+
+func TestStaticHandlerRouting(t *testing.T) {
+	fsys := fstest.MapFS{
+		"index.html":               {Data: []byte("<h1>home</h1>")},
+		"view.html":                {Data: []byte("<h1>view</h1>")},
+		"docs.html":                {Data: []byte("<h1>docs</h1>")},
+		"docs/security.html":       {Data: []byte("<h1>security</h1>")},
+		"404.html":                 {Data: []byte("<h1>missing</h1>")},
+		"_next/static/app.js":      {Data: []byte("console.log(1)")},
+	}
+
+	h := NewStaticHandler(fsys)
+
+	cases := []struct {
+		path      string
+		wantCode  int
+		wantSub   string
+		wantCache string
+	}{
+		{"/", http.StatusOK, "home", "no-cache"},
+		{"/view", http.StatusOK, "view", "no-cache"},
+		{"/docs", http.StatusOK, "docs", "no-cache"},
+		{"/docs/security", http.StatusOK, "security", "no-cache"},
+		{"/_next/static/app.js", http.StatusOK, "console.log", "immutable"},
+		{"/does-not-exist", http.StatusNotFound, "missing", "no-cache"},
+	}
+
+	for _, tc := range cases {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		body, _ := io.ReadAll(rec.Result().Body)
+		if rec.Code != tc.wantCode {
+			t.Fatalf("%s: expected status %d, got %d", tc.path, tc.wantCode, rec.Code)
+		}
+		if !strings.Contains(string(body), tc.wantSub) {
+			t.Fatalf("%s: expected body containing %q, got %q", tc.path, tc.wantSub, string(body))
+		}
+		if !strings.Contains(rec.Header().Get("Cache-Control"), tc.wantCache) {
+			t.Fatalf("%s: expected Cache-Control containing %q, got %q", tc.path, tc.wantCache, rec.Header().Get("Cache-Control"))
+		}
+	}
+
+	// /map redirects to /
+	req := httptest.NewRequest(http.MethodGet, "/map", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/" {
+		t.Fatalf("/map expected 307 -> /, got %d -> %q", rec.Code, rec.Header().Get("Location"))
+	}
+}

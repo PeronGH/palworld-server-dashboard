@@ -1,7 +1,7 @@
 # Project agent instructions
 
 - Keep changes small and boring; reuse existing components/utilities before adding new ones.
-- Run `npm run check` before handing off changes that touch app code.
+- Run `bun run check` before handing off changes that touch app code.
 - This project uses release-please for changelogs. Write commits in Conventional Commits format:
   - `feat(scope): add new capability`
   - `fix(scope): correct broken behavior`

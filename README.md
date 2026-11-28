@@ -64,10 +64,20 @@ http://localhost:3000
 
 ### Local Development
 
+Build and run as a single Go binary with the static Next.js frontend embedded:
+
 ```bash
-npm install
+bun install
 cp .env.example .env
-npm run dev
+bun run build:all
+./palworld-server-dashboard
+```
+
+Or run the Go API and Next.js dev server side-by-side with hot reload:
+
+```bash
+bun run dev:api   # Go backend on :3001
+bun run dev       # Next.js dev server on :3000 (proxies /api/* to :3001)
 ```
 
 Open:
@@ -99,11 +109,15 @@ https://palworld-server-dashboard.vercel.app/docs/configuration/environment-vari
 ## Scripts
 
 ```bash
-npm run dev        # start development server
-npm run build      # production build + docs search index
-npm run start      # start production server
-npm run typecheck  # route typegen + TypeScript check
-npm run check      # typecheck + build
+bun run dev        # start Next.js frontend dev server (proxies /api/* to :3001)
+bun run dev:api    # start Go backend on :3001
+bun run build      # build docs search index + static Next.js export into out/
+bun run build:go   # compile single Go binary with embedded out/
+bun run build:all  # build static frontend + single Go binary
+bun run start      # run the compiled single binary
+bun run typecheck  # route typegen + TypeScript check
+bun run test:go    # run Go backend tests
+bun run check      # typecheck + static export + Go tests + binary build
 ```
 
 ## Public Read-Only View (optional)

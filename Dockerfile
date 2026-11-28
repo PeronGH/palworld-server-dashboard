@@ -1,49 +1,52 @@
-FROM node:24.18.0-bookworm-slim AS base
+FROM oven/bun:1-slim AS frontend
 
 ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 
-FROM base AS deps
-
-COPY package.json package-lock.json ./
+COPY package.json bun.lock ./
 COPY scripts/patch-nextra-theme-docs.mjs ./scripts/patch-nextra-theme-docs.mjs
-RUN npm ci
+RUN bun install --frozen-lockfile
 
-FROM base AS builder
-
-COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-RUN npm run build
+RUN bun run build && rm -rf out/readme
 
-FROM node:24.18.0-bookworm-slim AS runner
+FROM golang:1-bookworm AS backend
 
-ENV NODE_ENV=production
+WORKDIR /src
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY main.go ./
+COPY internal ./internal
+COPY --from=frontend /app/out ./out
+
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /palworld-server-dashboard .
+
+FROM debian:bookworm-slim AS runner
+
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
-ENV NEXT_TELEMETRY_DISABLED=1
 ENV DEMO_MODE=0
 
 WORKDIR /app
 
-# /app/data holds the panel credential store and the FPS history ring. Baking
-# it into the image owned by the app user makes it writable on every engine:
-# Docker copies this ownership into fresh named volumes mounted here, and
-# volumeless runs get a writable directory instead of a root-owned /app.
-RUN groupadd --system --gid 1001 nodejs \
-  && useradd --system --uid 1001 --gid nodejs nextjs \
+# /app/data holds the panel credential store, FPS history ring, and player activity.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd --system --gid 1001 dashboard \
+  && useradd --system --uid 1001 --gid dashboard dashboard \
   && mkdir -p /app/data \
-  && chown nextjs:nodejs /app/data
+  && chown dashboard:dashboard /app/data
 
-COPY --from=builder /app/public ./public
-COPY --from=builder --chown=nextjs:nodejs /app/.next/standalone ./
-COPY --from=builder --chown=nextjs:nodejs /app/.next/static ./.next/static
+COPY --from=backend /palworld-server-dashboard /app/palworld-server-dashboard
 
-USER nextjs
+USER dashboard
 
 EXPOSE 3000
 
-HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
-  CMD node -e "fetch('http://127.0.0.1:3000').then((res) => { if (!res.ok) process.exit(1) }).catch(() => process.exit(1))"
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["/app/palworld-server-dashboard", "--healthcheck"]
 
-CMD ["node", "server.js"]
-
+CMD ["/app/palworld-server-dashboard"]

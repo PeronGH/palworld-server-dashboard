@@ -19,6 +19,8 @@ data/
 # Common ignores
 node_modules/
 .next/
+out/
+palworld-server-dashboard
 .DS_Store
 .vercel
 tsconfig.tsbuildinfo
