@@ -50,7 +50,7 @@ Public internet → dashboard with only panel password → Palworld REST API
 
 ## Public read-only view
 
-The optional `/view` page is the one surface designed for public exposure. It is disabled by default (`PUBLIC_VIEW_ENABLED`), requires no credentials, performs no actions, and serves only an allowlisted snapshot: metrics, guild base locations, and player name, level, latency, and map position — never IPs, Steam/user IDs, settings, or passwords. It is answered from the dashboard's in-memory copy of the game state, so public traffic cannot load the game server.
+The optional `/view` page is the one surface designed for public exposure. It is disabled by default (`PUBLIC_VIEW_ENABLED`), requires no credentials, performs no actions, and serves only an allowlisted snapshot: metrics, guild base locations, and player name, level, latency, map position, and last-seen time — never IPs, Steam/user IDs, settings, or passwords. It is answered from the dashboard's in-memory copy of the game state, so public traffic cannot load the game server.
 
 If you publish it, expose only `/view` and `/api/public-view` (plus static assets) at your reverse proxy and keep every other route restricted. Remember that player names and live positions become public — set `PUBLIC_VIEW_ANONYMIZE_NAMES=true` to replace names with stable pseudonyms, or see [Public Read-Only View](/docs/features/public-view).
 

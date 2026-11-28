@@ -49,6 +49,8 @@ type World struct {
 	Bases   []Base
 	// GuildHues maps a player's user id to their guild's hue.
 	GuildHues map[string]int
+	// Known is everyone the activity history has seen, most recent first.
+	Known []KnownPlayer
 }
 
 // PlayerHue is the colour a player is drawn in: their guild's, so players match
@@ -127,6 +129,14 @@ func (c *WorldCache) poll(ctx context.Context) {
 		return
 	}
 
+	if c.fps != nil {
+		c.fps.record(world.Metrics)
+	}
+	if c.activity != nil {
+		c.activity.record(world.Players)
+		world.Known = c.activity.knownPlayers()
+	}
+
 	c.mu.Lock()
 	c.world, c.err = world, nil
 	c.mu.Unlock()
@@ -134,12 +144,6 @@ func (c *WorldCache) poll(ctx context.Context) {
 	if !c.reachable {
 		log.Println("[world] game server reachable — polling")
 		c.reachable = true
-	}
-	if c.fps != nil {
-		c.fps.record(world.Metrics)
-	}
-	if c.activity != nil {
-		c.activity.record(world.Players)
 	}
 }
 

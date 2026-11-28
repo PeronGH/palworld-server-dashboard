@@ -62,10 +62,17 @@ type PublicPlayer struct {
 	LocationY float64 `json:"location_y"`
 }
 
+// PublicOfflinePlayer is a known player who is not online right now.
+type PublicOfflinePlayer struct {
+	Name     string `json:"name"`
+	LastSeen int64  `json:"lastSeen"`
+}
+
 type PublicSnapshot struct {
 	Info        PublicInfo     `json:"info"`
 	Metrics     ServerMetrics  `json:"metrics"`
 	Players     []PublicPlayer `json:"players"`
+	Offline     []PublicOfflinePlayer `json:"offline"`
 	Bases       []Base         `json:"bases"`
 	GeneratedAt int64          `json:"generatedAt"`
 }
@@ -86,6 +93,7 @@ type PlayerActivityEvent struct {
 	Timestamp int64  `json:"timestamp"`
 	Type      string `json:"type"`
 	Name      string `json:"name"`
+	UserID    string `json:"userId,omitempty"`
 }
 
 type PlayerActivityPayload struct {

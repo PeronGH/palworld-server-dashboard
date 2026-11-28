@@ -46,6 +46,15 @@ function toMapPlayers(snapshot: PublicSnapshot): Player[] {
   }))
 }
 
+function formatLastSeen(lastSeen: number, now: number): string {
+  const minutes = Math.max(0, Math.floor((now - lastSeen) / 60_000))
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes}m ago`
+  const hours = Math.floor(minutes / 60)
+  if (hours < 24) return `${hours}h ago`
+  return `${Math.floor(hours / 24)}d ago`
+}
+
 function MetricChip({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex h-10 items-center gap-2 rounded-md border border-border/60 bg-muted/20 px-3">
@@ -204,7 +213,7 @@ export function PublicView() {
             </Badge>
           </div>
           <ScrollArea className="min-h-0 flex-1">
-            {snapshot.players.length === 0 ? (
+            {snapshot.players.length === 0 && (snapshot.offline ?? []).length === 0 ? (
               <p className="px-4 py-6 text-center text-sm text-muted-foreground">No players online.</p>
             ) : (
               <ul className="divide-y divide-border/40">
@@ -214,6 +223,15 @@ export function PublicView() {
                     <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{player.name}</span>
                     <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{Math.round(player.ping)} ms</span>
                     <span className="font-mono text-[11px] tabular-nums text-muted-foreground">Lv {player.level}</span>
+                  </li>
+                ))}
+                {(snapshot.offline ?? []).map((player, index) => (
+                  <li key={`offline-${player.name}-${index}`} className="flex items-center gap-3 px-4 py-2.5">
+                    <MapPinnedIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground/40" />
+                    <span className="min-w-0 flex-1 truncate text-sm font-medium text-muted-foreground/70">{player.name}</span>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground/70">
+                      {formatLastSeen(player.lastSeen, snapshot.generatedAt)}
+                    </span>
                   </li>
                 ))}
               </ul>

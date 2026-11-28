@@ -18,6 +18,7 @@ PUBLIC_VIEW_ENABLED=true
 - Metrics: player count, server FPS, frame time, in-game day, uptime, base camps
 - Live map with player position markers and guild bases (bases need the game server started with `-enable-gamedata-api`)
 - Online players with name, level, and latency
+- Players who are offline, greyed out, with how long ago they were last seen (needs `PALWORLD_PLAYER_ACTIVITY=true`)
 
 ## What it never exposes
 
@@ -38,7 +39,7 @@ Public traffic is decoupled from the game server: the dashboard polls the game o
 
 ## Privacy considerations
 
-Player names, levels, latency, live positions, and guild base locations **are** visible to anyone who can reach the page. On servers where that is sensitive, leave the feature disabled or restrict the page at your reverse proxy.
+Player names, levels, latency, live positions, last-seen times, and guild base locations **are** visible to anyone who can reach the page. On servers where that is sensitive, leave the feature disabled or restrict the page at your reverse proxy.
 
 ### Anonymizing player names
 

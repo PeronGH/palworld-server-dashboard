@@ -61,10 +61,17 @@ export interface PublicPlayer {
   location_y: number
 }
 
+// A known player who is not online right now.
+export interface PublicOfflinePlayer {
+  name: string
+  lastSeen: number
+}
+
 export interface PublicSnapshot {
   info: Pick<ServerInfo, 'servername' | 'description' | 'version'>
   metrics: ServerMetrics
   players: PublicPlayer[]
+  offline: PublicOfflinePlayer[]
   bases: Base[]
   generatedAt: number
 }
@@ -78,6 +85,7 @@ export interface PlayerActivityEvent {
   timestamp: number
   type: 'join' | 'leave'
   name: string
+  userId?: string
 }
 
 export interface PlayerActivityPayload {

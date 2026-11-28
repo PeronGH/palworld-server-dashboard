@@ -616,6 +616,7 @@ func (s *Server) handlePublicView(w http.ResponseWriter, r *http.Request) {
 			Info:        PublicInfo{ServerName: info.ServerName, Description: info.Description, Version: info.Version},
 			Metrics:     DemoMetrics(),
 			Players:     s.publicView.toPublicPlayers(World{}, DemoPlayers()),
+			Offline:     []PublicOfflinePlayer{},
 			Bases:       []Base{},
 			GeneratedAt: time.Now().UnixMilli(),
 		})

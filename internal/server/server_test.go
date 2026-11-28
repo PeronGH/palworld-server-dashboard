@@ -198,8 +198,14 @@ func TestPublicViewServesAllowlistedCache(t *testing.T) {
 	cfg.PalworldRestURL = upstream.URL
 	cfg.PublicViewEnabled = true
 	cfg.PublicViewAnonymize = true
+	// History holds one player who is offline now and the one who is online.
+	history := `{"updatedAt":1,"events":[],"players":[{"userId":"steam_999","name":"Bob","lastSeen":1000},{"userId":"steam_123","name":"Alice","lastSeen":900}]}`
+	if err := os.WriteFile(cfg.PlayerActivityFile, []byte(history), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
 	srv := New(cfg, nil)
+	srv.world.activity = newActivityRecorder(cfg)
 	srv.world.poll(context.Background())
 	polled := hits.Load()
 	h := srv.Handler()
@@ -220,7 +226,7 @@ func TestPublicViewServesAllowlistedCache(t *testing.T) {
 		t.Fatalf("public requests reached upstream: %d calls after the poll's %d", got, polled)
 	}
 
-	for _, secret := range []string{"SECRET-GUID", "SECRET-GUILD-ID", "1.2.3.4", "steam_123", "Alice"} {
+	for _, secret := range []string{"SECRET-GUID", "SECRET-GUILD-ID", "1.2.3.4", "steam_123", "Alice", "steam_999", "Bob"} {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("public-view leaked sensitive value %q in %s", secret, raw)
 		}
@@ -232,6 +238,9 @@ func TestPublicViewServesAllowlistedCache(t *testing.T) {
 	}
 	if len(snap.Players) != 1 || !strings.HasPrefix(snap.Players[0].Name, "Player-") || snap.Players[0].Ping != 20 {
 		t.Fatalf("expected one anonymized player with ping, got %+v", snap.Players)
+	}
+	if len(snap.Offline) != 1 || !strings.HasPrefix(snap.Offline[0].Name, "Player-") || snap.Offline[0].LastSeen != 1000 {
+		t.Fatalf("expected only the absent player as offline, anonymized, got %+v", snap.Offline)
 	}
 	want := Base{GuildName: "Builders", Hue: hueOf("SECRET-GUILD-ID" + "Builders"), LocationX: 100, LocationY: 200}
 	if len(snap.Bases) != 1 || snap.Bases[0] != want {
@@ -252,7 +261,7 @@ func TestDiffPlayerActivity(t *testing.T) {
 		{Name: "Carol", UserID: "u3", PlayerID: "p3"},
 	}
 	got := DiffPlayerActivity(prev, curr, 123)
-	if len(got) != 2 || got[0] != (PlayerActivityEvent{Timestamp: 123, Type: "join", Name: "Carol"}) || got[1] != (PlayerActivityEvent{Timestamp: 123, Type: "leave", Name: "Bob"}) {
+	if len(got) != 2 || got[0] != (PlayerActivityEvent{Timestamp: 123, Type: "join", Name: "Carol", UserID: "u3"}) || got[1] != (PlayerActivityEvent{Timestamp: 123, Type: "leave", Name: "Bob", UserID: "u2"}) {
 		t.Fatalf("unexpected diff: %+v", got)
 	}
 }
