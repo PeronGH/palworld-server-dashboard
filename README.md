@@ -144,3 +144,5 @@ The built-in docs at `/docs` cover installation, configuration, authentication, 
 ## License
 
 MIT. See [LICENSE](./LICENSE).
+
+This is an unofficial community project, not affiliated with or endorsed by Pocketpair. Palworld, its icon, and the map artwork under `public/palworld-map/` are the property of Pocketpair, Inc. and are not covered by the MIT license.
