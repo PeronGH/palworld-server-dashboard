@@ -1,20 +1,19 @@
-[![Publish Docker image](https://github.com/RNZ01/palworld-server-dashboard/actions/workflows/publish-docker-image.yml/badge.svg)](https://github.com/RNZ01/palworld-server-dashboard/actions/workflows/publish-docker-image.yml) 
+[![Publish Docker image](https://github.com/PeronGH/palworld-server-dashboard/actions/workflows/publish-docker-image.yml/badge.svg)](https://github.com/PeronGH/palworld-server-dashboard/actions/workflows/publish-docker-image.yml)
 
 # Palworld Server Dashboard
 
-A self-hosted web dashboard for operating a Palworld dedicated server through the Palworld REST API.
+A self-hosted web dashboard for operating a Palworld dedicated server through the Palworld REST API, shipped as a single Go binary with a statically exported Next.js frontend embedded inside.
 
 Use it to monitor server health, view players, manage moderation actions, send announcements, inspect FPS history, and access a live map from a browser.
 
 ## Links
 
-- **Live demo:** https://palworld-server-dashboard.vercel.app/
-- **Documentation:** https://palworld-server-dashboard.vercel.app/docs
-- **Container image:** `ghcr.io/rnz01/palworld-server-dashboard:latest` (or pin a release tag like `:0.1.0`)
+- **Container image:** `ghcr.io/perongh/palworld-server-dashboard:latest`
+- **Built-in documentation:** served at `/docs` on any running instance (or browse `content/` in this repository)
 
 ## Demo
 
-The live demo uses mock Palworld REST API data, so you can click around without affecting a real server.
+Run with `DEMO_MODE=1` to use mock Palworld REST API data without connecting to a real server.
 
 ## Preview
 
@@ -102,9 +101,7 @@ For Docker, if Palworld runs on the host machine, use:
 PALWORLD_REST_URL=http://host.docker.internal:8212
 ```
 
-See the full configuration guide in the docs:
-
-https://palworld-server-dashboard.vercel.app/docs/configuration/environment-variables
+See the full configuration guide in the built-in docs at `/docs/configuration/environment-variables` (or [content/configuration/environment-variables.mdx](content/configuration/environment-variables.mdx)).
 
 ## Scripts
 
@@ -138,15 +135,11 @@ This is an admin tool for a game server. Do not expose it publicly without addit
 
 The browser logs in with a panel password. The real Palworld REST admin password is kept server-side and injected only by the dashboard proxy.
 
-Read the security guide before production use:
-
-https://palworld-server-dashboard.vercel.app/docs/security
+Read the security guide at `/docs/security` (or [content/security.mdx](content/security.mdx)) before production use.
 
 ## Documentation
 
-The docs cover installation, configuration, authentication, moderator access, deployment, operations, troubleshooting, and development:
-
-https://palworld-server-dashboard.vercel.app/docs
+The built-in docs at `/docs` cover installation, configuration, authentication, moderator access, deployment, operations, troubleshooting, and development.
 
 ## License
 
