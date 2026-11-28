@@ -42,12 +42,7 @@ func main() {
 	defer stop()
 
 	if !cfg.DemoMode {
-		if cfg.FpsSamplerEnabled {
-			go server.RunFpsSampler(ctx, cfg, srv.PalworldClient())
-		}
-		if cfg.PlayerActivityEnabled {
-			go server.RunPlayerActivitySampler(ctx, cfg, srv.PalworldClient())
-		}
+		go srv.RunWorldCache(ctx)
 	}
 
 	httpServer := &http.Server{

@@ -56,6 +56,8 @@ type PublicInfo struct {
 type PublicPlayer struct {
 	Name      string  `json:"name"`
 	Level     float64 `json:"level"`
+	Ping      float64 `json:"ping"`
+	Hue       int     `json:"hue"`
 	LocationX float64 `json:"location_x"`
 	LocationY float64 `json:"location_y"`
 }
@@ -64,6 +66,7 @@ type PublicSnapshot struct {
 	Info        PublicInfo     `json:"info"`
 	Metrics     ServerMetrics  `json:"metrics"`
 	Players     []PublicPlayer `json:"players"`
+	Bases       []Base         `json:"bases"`
 	GeneratedAt int64          `json:"generatedAt"`
 }
 

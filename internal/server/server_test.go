@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -10,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/fstest"
@@ -29,7 +29,6 @@ func testConfig(t *testing.T) Config {
 		PalworldRestURL:        "http://127.0.0.1:8212",
 		PalworldAdminPassword:  "game-secret",
 		PublicViewEnabled:      false,
-		PublicViewCacheSeconds: 10,
 		FpsHistoryFile:         filepath.Join(dir, "fps-history.json"),
 		PlayerActivityFile:     filepath.Join(dir, "player-activity.json"),
 		RestartRequestPath:     filepath.Join(dir, "restart.request"),
@@ -94,6 +93,7 @@ func TestModTierAllowlistAndTraversalDefense(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.PalworldRestURL = upstream.URL
 	srv := New(cfg, nil)
+	srv.world.poll(context.Background())
 	h := srv.Handler()
 
 	// Allowed for mod
@@ -172,11 +172,10 @@ func TestRateLimiterLockout(t *testing.T) {
 	}
 }
 
-func TestPublicViewAllowlistAnonymizeAndSingleFlight(t *testing.T) {
+func TestPublicViewServesAllowlistedCache(t *testing.T) {
 	var hits atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits.Add(1)
-		time.Sleep(25 * time.Millisecond)
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/v1/api/info":
@@ -185,6 +184,10 @@ func TestPublicViewAllowlistAnonymizeAndSingleFlight(t *testing.T) {
 			_, _ = w.Write([]byte(`{"serverfps":60,"currentplayernum":1,"maxplayernum":32,"serverframetime":16.5,"uptime":100,"days":5,"basecampnum":2}`))
 		case "/v1/api/players":
 			_, _ = w.Write([]byte(`{"players":[{"name":"Alice","userId":"steam_123","ip":"1.2.3.4","ping":20,"level":42,"location_x":10,"location_y":20}]}`))
+		case "/v1/api/game-data":
+			_, _ = w.Write([]byte(`{"ActorData":[
+				{"Type":"PalBox","GuildID":"SECRET-GUILD-ID","GuildName":"Builders","LocationX":100,"LocationY":200},
+				{"Type":"Character","UnitType":"Player","NickName":"Alice","userid":"steam_123","GuildID":"SECRET-GUILD-ID","GuildName":"Builders","LocationX":10,"LocationY":20}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -197,32 +200,27 @@ func TestPublicViewAllowlistAnonymizeAndSingleFlight(t *testing.T) {
 	cfg.PublicViewAnonymize = true
 
 	srv := New(cfg, nil)
+	srv.world.poll(context.Background())
+	polled := hits.Load()
 	h := srv.Handler()
 
-	// Fire 5 concurrent requests: single-flight should coalesce into 1 upstream batch (3 calls).
-	var wg sync.WaitGroup
-	bodies := make([]string, 5)
-	for i := range 5 {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			req := httptest.NewRequest(http.MethodGet, "/api/public-view", nil)
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Errorf("req %d expected 200, got %d", idx, rec.Code)
-			}
-			bodies[idx] = rec.Body.String()
-		}(i)
-	}
-	wg.Wait()
-
-	if got := hits.Load(); got != 3 {
-		t.Fatalf("expected exactly 3 upstream calls via single-flight, got %d", got)
+	var raw string
+	for range 5 {
+		req := httptest.NewRequest(http.MethodGet, "/api/public-view", nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+		raw = rec.Body.String()
 	}
 
-	raw := bodies[0]
-	for _, secret := range []string{"SECRET-GUID", "1.2.3.4", "steam_123", "Alice"} {
+	// Anonymous traffic is answered from the cache and never reaches the game server.
+	if got := hits.Load(); got != polled {
+		t.Fatalf("public requests reached upstream: %d calls after the poll's %d", got, polled)
+	}
+
+	for _, secret := range []string{"SECRET-GUID", "SECRET-GUILD-ID", "1.2.3.4", "steam_123", "Alice"} {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("public-view leaked sensitive value %q in %s", secret, raw)
 		}
@@ -232,8 +230,15 @@ func TestPublicViewAllowlistAnonymizeAndSingleFlight(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
-	if len(snap.Players) != 1 || !strings.HasPrefix(snap.Players[0].Name, "Player-") {
-		t.Fatalf("expected anonymized player name, got %+v", snap.Players)
+	if len(snap.Players) != 1 || !strings.HasPrefix(snap.Players[0].Name, "Player-") || snap.Players[0].Ping != 20 {
+		t.Fatalf("expected one anonymized player with ping, got %+v", snap.Players)
+	}
+	want := Base{GuildName: "Builders", Hue: hueOf("SECRET-GUILD-ID" + "Builders"), LocationX: 100, LocationY: 200}
+	if len(snap.Bases) != 1 || snap.Bases[0] != want {
+		t.Fatalf("expected the Palbox as a base, got %+v", snap.Bases)
+	}
+	if snap.Players[0].Hue != want.Hue {
+		t.Fatalf("expected the player to share their guild's hue %d, got %d", want.Hue, snap.Players[0].Hue)
 	}
 }
 
@@ -398,7 +403,9 @@ func TestUnreachableGameServerReportsConnectFailure(t *testing.T) {
 
 	cfg := testConfig(t)
 	cfg.PalworldRestURL = "http://" + ln.Addr().String()
-	h := New(cfg, nil).Handler()
+	srv := New(cfg, nil)
+	srv.world.poll(context.Background())
+	h := srv.Handler()
 
 	for path, wantCode := range map[string]int{
 		"/api/server-snapshot": http.StatusBadGateway,

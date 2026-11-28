@@ -16,8 +16,8 @@ PUBLIC_VIEW_ENABLED=true
 
 - Server name, description, and version
 - Metrics: player count, server FPS, frame time, in-game day, uptime, base camps
-- Live map with player position markers
-- Online players with name and level
+- Live map with player position markers and guild bases (bases need the game server started with `-enable-gamedata-api`)
+- Online players with name, level, and latency
 
 ## What it never exposes
 
@@ -25,7 +25,6 @@ The page is fed exclusively by `GET /api/public-view`, which rebuilds its respon
 
 - player IP addresses
 - Steam IDs / user IDs / player UIDs / account names
-- player ping
 - the world GUID
 - server settings
 - FPS history
@@ -35,11 +34,11 @@ The route also reads no client input — no query parameters, headers, or body �
 
 ## Load protection
 
-Public traffic is decoupled from the game server: the snapshot is cached server-side for `PUBLIC_VIEW_CACHE_SECONDS` (default 10, clamped 5–60) and concurrent cache misses share a single upstream request. Any number of public viewers costs at most about one REST read per cache window. The response carries a matching `Cache-Control: public, max-age` header, so a fronting reverse proxy or CDN can absorb the load entirely.
+Public traffic is decoupled from the game server: the dashboard polls the game on its own schedule (`FPS_SAMPLE_SECONDS`, default 5) and answers every public request from that in-memory copy. Any number of public viewers costs the game server nothing extra. The response carries a matching `Cache-Control: public, max-age` header, so a fronting reverse proxy or CDN can absorb the load entirely.
 
 ## Privacy considerations
 
-Player names, levels, and live positions **are** visible to anyone who can reach the page. On servers where that is sensitive, leave the feature disabled or restrict the page at your reverse proxy.
+Player names, levels, latency, live positions, and guild base locations **are** visible to anyone who can reach the page. On servers where that is sensitive, leave the feature disabled or restrict the page at your reverse proxy.
 
 ### Anonymizing player names
 

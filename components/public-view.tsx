@@ -11,7 +11,7 @@ import { ScrollArea } from '@/components/ui/scroll-area'
 import { LiveMap } from '@/components/live-map'
 import type { Player, PublicSnapshot } from '@/lib/types'
 
-const POLL_INTERVAL_MS = 10_000
+const POLL_INTERVAL_MS = 5_000 // matches the backend's game-server poll; reads only its cache
 
 type ViewPhase = 'loading' | 'ready' | 'disabled' | 'unreachable'
 
@@ -28,7 +28,7 @@ function formatUptime(totalSeconds: number): string {
 }
 
 // The map component consumes the full Player shape; the public payload only
-// carries the four public fields, so the sensitive ones are simply empty.
+// carries the public fields, so the sensitive ones are simply empty.
 // playerId gets a synthetic value: the map keys markers by userId/playerId/name
 // (getPlayerKey), and character names are NOT unique in Palworld — two players
 // with the same name would otherwise collide on React keys.
@@ -39,7 +39,7 @@ function toMapPlayers(snapshot: PublicSnapshot): Player[] {
     playerId: `public-${index}`,
     userId: '',
     ip: '',
-    ping: 0,
+    ping: player.ping,
     location_x: player.location_x,
     location_y: player.location_y,
     level: player.level,
@@ -184,6 +184,8 @@ export function PublicView() {
           <LiveMap
             source={{
               players: mapPlayers,
+              bases: snapshot.bases ?? [],
+              playerHues: Object.fromEntries(snapshot.players.map((player, index) => [`public-${index}`, player.hue])),
               statusLabel: isStale ? 'stale' : 'live',
               onRefresh: fetchSnapshot,
               refreshIntervalMs: POLL_INTERVAL_MS,
@@ -208,8 +210,9 @@ export function PublicView() {
               <ul className="divide-y divide-border/40">
                 {snapshot.players.map((player, index) => (
                   <li key={`${player.name}-${index}`} className="flex items-center gap-3 px-4 py-2.5">
-                    <MapPinnedIcon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    <MapPinnedIcon className="h-3.5 w-3.5 shrink-0" style={{ color: `hsl(${player.hue} 80% 60%)` }} />
                     <span className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{player.name}</span>
+                    <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{Math.round(player.ping)} ms</span>
                     <span className="font-mono text-[11px] tabular-nums text-muted-foreground">Lv {player.level}</span>
                   </li>
                 ))}

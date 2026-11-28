@@ -14,7 +14,7 @@ import {
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { buildPalworldProxyHeaders, buildPalworldProxyPath, getPlayerKey, normalizePlayersPayload } from '@/lib/palworld'
 import { useServer } from '@/lib/server-context'
-import type { Player } from '@/lib/types'
+import type { Base, Player } from '@/lib/types'
 import points from '@/lib/map-points.json'
 
 // [maxX, maxY, minX, minY] — DT_WorldMapUIData landScapeRealPositionMax/Min tuple shape (pak v1.0).
@@ -25,31 +25,48 @@ const TREE_LANDSCAPE: MapBounds = [689148.5, -476400.0, 347351.5, -818197.0] // 
 const MAP_IMAGE_URL = '/palworld-map/full-map-native-8192.webp' // world
 const MAP_IMAGE_FALLBACK_URL = '/palworld-map/full-map-z4.png' // Firefox-safe fallback
 const MAP_IMAGE_TREE_URL = '/palworld-map/full-map-tree-8192.webp' // tree
-const MIN_ZOOM = 0
-const MAX_ZOOM = 10
-const MAP_SIZE_FALLBACK = 920
-const MAP_BASIS = 4096 // keep the transformed layer under common GPU texture limits; 8192+ zoom corrupts Chrome compositing
-const REFRESH_INTERVAL_MS = 5000 // owner 2026-07-13: sane default (1s rescinded — REST /players is game-thread-synchronized on PalServer, ~1.2pp tick cost per req/s, A/B-measured)
+// The map is MAP_BASIS logical pixels wide at scale 1. The 8192px images reach
+// native resolution at scale 2; deeper zoom only upscales, but markers stay sharp.
+const MAP_BASIS = 4096
+const MAX_SCALE = 16
+const POI_ICON_SIZE = 42
+const REFRESH_INTERVAL_MS = 5000
 
-interface PlayerMarkerGroup {
-  id: string
-  players: Array<{
-    player: Player
-    x: number
-    y: number
-  }>
+interface View {
+  scale: number
+  tx: number
+  ty: number
+}
+
+interface MapFraction {
+  fx: number
+  fy: number
+}
+
+interface PlayerPoint {
+  player: Player
+  frac: MapFraction
+  hue: number | null
+}
+
+interface LabelBox {
+  groupId: string
+  x: number
+  y: number
+  width: number
+  height: number
 }
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
 }
 
-function getFanoutOffset(index: number, count: number, scale: number) {
+function getFanoutOffset(index: number, count: number) {
   if (count <= 1) {
     return { x: 0, y: 0 }
   }
 
-  const radius = count <= 3 ? 22 : count <= 6 ? 30 : 38 // screen px: markers live in viewport space
+  const radius = count <= 3 ? 22 : count <= 6 ? 30 : 38 // screen px: labels live in viewport space
   const angleOffset = count === 2 ? Math.PI / 2 : -Math.PI / 2
   const angle = angleOffset + (index / count) * Math.PI * 2
 
@@ -73,26 +90,64 @@ function fromMapPosition([mapX, mapY]: [number, number], bounds: MapBounds): [st
   return [worldX.toFixed(2), worldY.toFixed(2)]
 }
 
-function toMapFraction(position: [number, number], bounds: MapBounds) {
+function toMapFraction(position: [number, number], bounds: MapBounds): MapFraction {
   const [mapX, mapY] = toMapPosition(position, bounds)
   return { fx: mapY / 256, fy: -mapX / 256 }
 }
 
-function toScreenPercent(position: [number, number], bounds: MapBounds) {
-  const [mapX, mapY] = toMapPosition(position, bounds)
+function fitScale(width: number, height: number) {
+  return Math.min(width, height) / MAP_BASIS
+}
 
+// Keep the map covering the viewport: centred when smaller, edge-clamped when larger.
+function clampView(view: View, width: number, height: number): View {
+  const size = MAP_BASIS * view.scale
   return {
-    left: `${(mapY / 256) * 100}%`,
-    top: `${(-mapX / 256) * 100}%`,
+    scale: view.scale,
+    tx: size <= width ? (width - size) / 2 : clamp(view.tx, width - size, 0),
+    ty: size <= height ? (height - size) / 2 : clamp(view.ty, height - size, 0),
   }
 }
 
-function toScreenPixels(position: [number, number], width: number, height: number, bounds: MapBounds) {
-  const [mapX, mapY] = toMapPosition(position, bounds)
+// Players closer than a zoom-dependent threshold share one cluster, so their
+// labels fan out instead of stacking. Fully zoomed in, nobody is grouped.
+function groupPlayers(playerPoints: PlayerPoint[], scale: number, fit: number): PlayerPoint[][] {
+  const zoom = Math.round(Math.max(0, (scale / fit - 1) / 0.9) * 2) / 2
+  const threshold = zoom >= 6 ? 0 : (38 * (1 - zoom / 6)) / (fit * (1 + zoom * 0.9)) / MAP_BASIS
+  const visited = new Set<number>()
+  const groups: PlayerPoint[][] = []
 
-  return {
-    x: (mapY / 256) * width,
-    y: (-mapX / 256) * height,
+  for (let i = 0; i < playerPoints.length; i += 1) {
+    if (visited.has(i)) continue
+    const queue = [i]
+    const members: PlayerPoint[] = []
+    visited.add(i)
+
+    while (queue.length > 0) {
+      const current = playerPoints[queue.shift()!]
+      members.push(current)
+      for (let j = 0; j < playerPoints.length; j += 1) {
+        if (visited.has(j)) continue
+        const candidate = playerPoints[j]
+        if (threshold > 0 && Math.hypot(candidate.frac.fx - current.frac.fx, candidate.frac.fy - current.frac.fy) <= threshold) {
+          visited.add(j)
+          queue.push(j)
+        }
+      }
+    }
+    groups.push(members)
+  }
+  return groups
+}
+
+function loadImage(src: string, onLoad: (image: HTMLImageElement) => void, onError?: () => void) {
+  const image = new Image()
+  image.onload = () => onLoad(image)
+  if (onError) image.onerror = onError
+  image.src = src
+  return () => {
+    image.onload = null
+    image.onerror = null
   }
 }
 
@@ -102,6 +157,8 @@ type LiveMapView = 'dashboard' | 'map'
 // players and the refresh, so the map never builds panel-auth proxy requests.
 export interface LiveMapSource {
   players: Player[]
+  bases?: Base[]
+  playerHues?: Record<string, number> // keyed like getPlayerKey
   statusLabel: string
   onRefresh: () => Promise<void>
   refreshIntervalMs?: number
@@ -130,11 +187,11 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
   const contextPlayers = server?.players ?? []
   const setPlayers = server?.setPlayers ?? ((_nextPlayers: Player[]) => {})
   const players = source?.players ?? contextPlayers
+  const bases = source?.bases ?? server?.bases ?? []
+  const playerHues = source?.playerHues ?? server?.playerHues
   const statusLabel = source?.statusLabel ?? connectionStatus
   const refreshIntervalMs = source?.refreshIntervalMs ?? REFRESH_INTERVAL_MS
   const canRefresh = !!source || !!config
-  // gmaps-style view: top-left-origin transform, cursor-anchored wheel zoom, edge-clamped pan (owner spec 2026-07-10)
-  const [view, setView] = useState<{ scale: number; tx: number; ty: number } | null>(null)
   const [mousePosition, setMousePosition] = useState<[string, string]>(['0.00', '0.00'])
   // Layer toggles persist across reloads (owner order 2026-07-10)
   const readLayer = (key: string, fallback: boolean) => {
@@ -147,157 +204,340 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
     localStorage.setItem(`mapLayer.${key}`, v ? '1' : '0')
   }
   const [showPlayers, setShowPlayersRaw] = useState(() => readLayer('players', true))
+  const [showBases, setShowBasesRaw] = useState(() => readLayer('bases', true))
   const [showBossTowers, setShowBossTowersRaw] = useState(() => readLayer('bossTowers', false))
   const [showFastTravels, setShowFastTravelsRaw] = useState(() => readLayer('fastTravels', false))
   const setShowPlayers = persistLayer('players', setShowPlayersRaw)
+  const setShowBases = persistLayer('bases', setShowBasesRaw)
   const setShowBossTowers = persistLayer('bossTowers', setShowBossTowersRaw)
   const setShowFastTravels = persistLayer('fastTravels', setShowFastTravelsRaw)
   // Map canvas: main World (default) <-> World Tree sub-map. Persists like the layer toggles.
-  const [mapMode, setMapModeRaw] = useState<'world' | 'tree'>(() => {
+  const [mapMode, setMapMode] = useState<'world' | 'tree'>(() => {
     if (typeof window === 'undefined') return 'world'
     return localStorage.getItem('mapMode') === 'tree' ? 'tree' : 'world'
   })
-  // Active projection bounds + image swap follow the mode. World bounds === the pre-existing
-  // LANDSCAPE, so world mode is byte-for-byte the old behavior.
   const activeBounds = mapMode === 'tree' ? TREE_LANDSCAPE : WORLD_LANDSCAPE
   const mapImageUrl = mapMode === 'tree' ? MAP_IMAGE_TREE_URL : MAP_IMAGE_URL
   const mapImageFallbackUrl = mapMode === 'world' ? MAP_IMAGE_FALLBACK_URL : null
   const [useMapImageFallback, setUseMapImageFallback] = useState(false)
   const mapImageSrc = useMapImageFallback && mapImageFallbackUrl ? mapImageFallbackUrl : mapImageUrl
   const [isRefreshing, setIsRefreshing] = useState(false)
-  const [refreshCountdownMs, setRefreshCountdownMs] = useState(refreshIntervalMs)
   const [mapImageLoaded, setMapImageLoaded] = useState(false)
   const [mapImageError, setMapImageError] = useState(false)
   const [isDragging, setIsDragging] = useState(false)
   const [isPageVisible, setIsPageVisible] = useState(true)
-  const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null)
-  const [mapSize, setMapSize] = useState({ width: MAP_SIZE_FALLBACK, height: MAP_SIZE_FALLBACK })
-  const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null)
-  const touchStateRef = useRef<
-    | { mode: 'pan'; x: number; y: number; panX: number; panY: number }
-    | { mode: 'pinch'; distance: number; midX: number; midY: number }
-    | null
-  >(null)
-  const mapPlaneRef = useRef<HTMLDivElement | null>(null)
-  const markerPlaneRef = useRef<HTMLDivElement | null>(null)
-  const mapViewportRef = useRef<HTMLDivElement | null>(null)
-  const nextAutoRefreshAtRef = useRef<number | null>(null)
 
-  const fitScale = Math.min(mapSize.width, mapSize.height) / MAP_BASIS
-  const scale = view?.scale ?? fitScale
-  const zoomExact = Math.max(0, (scale / fitScale - 1) / 0.9)
-  const zoom = Math.round(zoomExact * 2) / 2 // quantized: grouping/fanout recompute at half-steps, not per wheel tick
-  const clampView = useCallback((v: { scale: number; tx: number; ty: number }, vw: number, vh: number) => {
-    const w = MAP_BASIS * v.scale
-    const h = MAP_BASIS * v.scale
-    return {
-      scale: v.scale,
-      tx: w <= vw ? (vw - w) / 2 : clamp(v.tx, vw - w, 0),
-      ty: h <= vh ? (vh - h) / 2 : clamp(v.ty, vh - h, 0),
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  // The view lives outside React: gestures redraw the canvas directly, and there
+  // is exactly one copy of it, so nothing can drift or replay a stale position.
+  const viewRef = useRef<View | null>(null)
+  const sizeRef = useRef({ width: 0, height: 0 })
+  const frameRef = useRef<number | null>(null)
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>())
+  const hoveredGroupRef = useRef<string | null>(null)
+  const labelBoxesRef = useRef<LabelBox[]>([])
+  const mapImageRef = useRef<HTMLImageElement | null>(null)
+  const fastTravelIconRef = useRef<HTMLImageElement | null>(null)
+  const bossTowerIconRef = useRef<HTMLImageElement | null>(null)
+
+  const playerPoints = useMemo<PlayerPoint[]>(
+    () => players
+      .filter((player) => player.location_x !== 0 || player.location_y !== 0)
+      .map((player) => ({
+        player,
+        frac: toMapFraction([player.location_x, player.location_y], activeBounds),
+        hue: playerHues?.[getPlayerKey(player)] ?? null,
+      })),
+    [players, playerHues, activeBounds]
+  )
+  const baseMarkers = useMemo(
+    () => bases.map((base) => ({
+      guildName: base.guildName,
+      hue: base.hue,
+      frac: toMapFraction([base.location_x, base.location_y], activeBounds),
+    })),
+    [bases, activeBounds]
+  )
+  const fastTravelMarkers = useMemo(
+    () => points.fast_travel.map((point) => toMapFraction([point[0], point[1]], activeBounds)),
+    [activeBounds]
+  )
+  const bossTowerMarkers = useMemo(
+    () => points.boss_tower.map((point) => toMapFraction([point[0], point[1]], activeBounds)),
+    [activeBounds]
+  )
+
+  // Everything the painter needs. draw() reads it through a ref, so it never
+  // closes over stale props and never has to be recreated.
+  const scene = useMemo(() => ({
+    playerPoints,
+    baseMarkers,
+    fastTravelMarkers,
+    bossTowerMarkers,
+    showPlayers,
+    showBases,
+    showFastTravels: showFastTravels && mapMode === 'world',
+    showBossTowers: showBossTowers && mapMode === 'world',
+  }), [playerPoints, baseMarkers, fastTravelMarkers, bossTowerMarkers, showPlayers, showBases, showFastTravels, showBossTowers, mapMode])
+  const sceneRef = useRef(scene)
+
+  const draw = useCallback(() => {
+    const canvas = canvasRef.current
+    const ctx = canvas?.getContext('2d')
+    const view = viewRef.current
+    const { width, height } = sizeRef.current
+    if (!canvas || !ctx || !view || width === 0 || height === 0) return
+
+    const dpr = window.devicePixelRatio || 1
+    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+      canvas.width = Math.round(width * dpr)
+      canvas.height = Math.round(height * dpr)
     }
-  }, [])
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+    ctx.clearRect(0, 0, width, height)
 
-  // rAF-coalesce rapid view updates (wheel/drag): many events per frame -> one state commit.
-  const pendingViewRef = useRef<{ scale: number; tx: number; ty: number } | null>(null)
-  const rafRef = useRef<number | null>(null)
-  const settleTimerRef = useRef<number | null>(null)
-  const layoutViewRef = useRef<{ scale: number; tx: number; ty: number } | null>(null)
-  const commitView = useCallback((v: { scale: number; tx: number; ty: number }) => {
-    pendingViewRef.current = v
-    if (rafRef.current == null) {
-      rafRef.current = requestAnimationFrame(() => {
-        rafRef.current = null
-        const pv = pendingViewRef.current
-        if (!pv) return
-        // Gesture frames bypass React entirely: write the transform straight to both
-        // layers on the compositor path ("make sure it's async" — owner 2026-07-10).
-        const tf = `translate(${pv.tx}px, ${pv.ty}px) scale(${pv.scale})`
-        if (mapPlaneRef.current) mapPlaneRef.current.style.transform = tf
-        const v0 = layoutViewRef.current
-        if (markerPlaneRef.current && v0) {
-          const k = pv.scale / v0.scale
-          markerPlaneRef.current.style.transform = `translate(${pv.tx - k * v0.tx}px, ${pv.ty - k * v0.ty}px) scale(${k})`
+    const size = MAP_BASIS * view.scale
+    const toScreen = (frac: MapFraction) => ({ x: view.tx + frac.fx * size, y: view.ty + frac.fy * size })
+    const onScreen = (p: { x: number; y: number }, margin: number) =>
+      p.x > -margin && p.x < width + margin && p.y > -margin && p.y < height + margin
+
+    // Map: copy only the visible part of the image, so zoom depth is not limited
+    // by how large a layer the browser can composite.
+    const image = mapImageRef.current
+    if (image) {
+      const fx0 = clamp(-view.tx / size, 0, 1)
+      const fy0 = clamp(-view.ty / size, 0, 1)
+      const fx1 = clamp((width - view.tx) / size, 0, 1)
+      const fy1 = clamp((height - view.ty) / size, 0, 1)
+      ctx.imageSmoothingEnabled = true
+      ctx.imageSmoothingQuality = 'high'
+      ctx.drawImage(
+        image,
+        fx0 * image.naturalWidth, fy0 * image.naturalHeight,
+        (fx1 - fx0) * image.naturalWidth, (fy1 - fy0) * image.naturalHeight,
+        view.tx + fx0 * size, view.ty + fy0 * size,
+        (fx1 - fx0) * size, (fy1 - fy0) * size,
+      )
+    }
+
+    const scene = sceneRef.current
+    const style = getComputedStyle(canvas)
+    const color = (name: string) => style.getPropertyValue(name).trim()
+    const primary = color('--primary')
+    const card = color('--card')
+    const foreground = color('--foreground')
+    const border = color('--border')
+    const fontFamily = style.fontFamily
+
+    const drawIcons = (icon: HTMLImageElement | null, markers: MapFraction[]) => {
+      if (!icon) return
+      for (const frac of markers) {
+        const p = toScreen(frac)
+        if (onScreen(p, POI_ICON_SIZE)) {
+          ctx.drawImage(icon, p.x - POI_ICON_SIZE / 2, p.y - POI_ICON_SIZE / 2, POI_ICON_SIZE, POI_ICON_SIZE)
         }
-      })
+      }
     }
-    // Reconcile React state once the gesture rests (markers/grouping re-render then).
-    if (settleTimerRef.current != null) window.clearTimeout(settleTimerRef.current)
-    settleTimerRef.current = window.setTimeout(() => {
-      settleTimerRef.current = null
-      const pv = pendingViewRef.current
-      if (!pv) return
-      setView(pv)
-      // Sync the imperative gesture transforms to the committed layout. Without this, a
-      // React render that recomputes the SAME overlayTransform it already held (e.g. the
-      // identity it had at gesture start) is skipped by React's DOM diff, leaving a stale
-      // gesture transform on the marker plane -> markers drift until the next pan re-writes it.
-      if (mapPlaneRef.current) mapPlaneRef.current.style.transform = `translate(${pv.tx}px, ${pv.ty}px) scale(${pv.scale})`
-      if (markerPlaneRef.current) markerPlaneRef.current.style.transform = 'translate(0px, 0px) scale(1)'
-    }, 150)
+    if (scene.showFastTravels) drawIcons(fastTravelIconRef.current, scene.fastTravelMarkers)
+    if (scene.showBossTowers) drawIcons(bossTowerIconRef.current, scene.bossTowerMarkers)
+
+    const drawLabel = (text: string, centerX: number, top: number, font: string, paddingX: number, paddingY: number, textHeight: number, fill: string, fillAlpha: number, stroke: string, strokeAlpha: number) => {
+      ctx.font = font
+      const boxWidth = Math.ceil(ctx.measureText(text).width) + paddingX * 2
+      const boxHeight = textHeight + paddingY * 2
+      const x = Math.round(centerX - boxWidth / 2)
+      const y = Math.round(top)
+      ctx.globalAlpha = fillAlpha
+      ctx.fillStyle = fill
+      ctx.fillRect(x, y, boxWidth, boxHeight)
+      ctx.globalAlpha = strokeAlpha
+      ctx.strokeStyle = stroke
+      ctx.lineWidth = 1
+      ctx.strokeRect(x + 0.5, y + 0.5, boxWidth - 1, boxHeight - 1)
+      ctx.globalAlpha = 1
+      ctx.fillStyle = foreground
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(text, x + boxWidth / 2, y + boxHeight / 2 + 1)
+      return { x, y, width: boxWidth, height: boxHeight }
+    }
+
+    if (scene.showBases) {
+      for (const base of scene.baseMarkers) {
+        const p = toScreen(base.frac)
+        if (!onScreen(p, 80)) continue
+        ctx.shadowColor = 'rgba(0, 0, 0, 0.6)'
+        ctx.shadowBlur = 5
+        ctx.shadowOffsetY = 2
+        ctx.beginPath()
+        ctx.arc(p.x, p.y, 12, 0, Math.PI * 2)
+        ctx.fillStyle = `hsl(${base.hue} 85% 60%)`
+        ctx.fill()
+        ctx.shadowColor = 'transparent'
+        ctx.shadowBlur = 0
+        ctx.shadowOffsetY = 0
+        ctx.lineWidth = 1.5
+        ctx.strokeStyle = `hsl(${base.hue} 70% 14% / 0.7)`
+        ctx.stroke()
+        // House glyph: roof, then body.
+        ctx.fillStyle = `hsl(${base.hue} 70% 14%)`
+        ctx.beginPath()
+        ctx.moveTo(p.x, p.y - 7)
+        ctx.lineTo(p.x + 7, p.y - 0.5)
+        ctx.lineTo(p.x - 7, p.y - 0.5)
+        ctx.closePath()
+        ctx.fill()
+        ctx.fillRect(p.x - 4.5, p.y - 0.5, 9, 6)
+        drawLabel(base.guildName, p.x, p.y + 16, `500 11px ${fontFamily}`, 6, 2, 14, card, 0.85, `hsl(${base.hue} 85% 70%)`, 0.45)
+      }
+    }
+
+    const labelBoxes: LabelBox[] = []
+    if (scene.showPlayers) {
+      const groups = groupPlayers(scene.playerPoints, view.scale, fitScale(width, height))
+      // The hovered cluster is painted last so its labels sit on top.
+      const ordered = groups
+        .map((members) => ({ id: members.map((member) => getPlayerKey(member.player)).join('|'), members }))
+        .sort((a, b) => Number(a.id === hoveredGroupRef.current) - Number(b.id === hoveredGroupRef.current))
+      for (const group of ordered) {
+        const hovered = group.id === hoveredGroupRef.current
+        const cluster = group.members.length > 1
+        group.members.forEach((member, index) => {
+          const p = toScreen(member.frac)
+          if (!onScreen(p, 160)) return
+          const playerColor = member.hue === null ? primary : `hsl(${member.hue} 85% 58%)`
+          ctx.globalAlpha = 0.28
+          ctx.fillStyle = playerColor
+          ctx.beginPath()
+          ctx.arc(p.x, p.y, 12, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.globalAlpha = 1
+          ctx.beginPath()
+          ctx.arc(p.x, p.y, 6, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.lineWidth = 2
+          ctx.strokeStyle = '#ffffff'
+          ctx.stroke()
+
+          const offset = getFanoutOffset(index, group.members.length)
+          const box = drawLabel(
+            member.player.name, p.x + offset.x, p.y + offset.y - 12 - 30,
+            `600 15px ${fontFamily}`, 12, 5, 20,
+            card, hovered ? 0.97 : 0.92,
+            cluster && !hovered ? border : playerColor, cluster && !hovered ? 0.9 : 0.6,
+          )
+          labelBoxes.push({ groupId: group.id, ...box })
+          labelBoxes.push({ groupId: group.id, x: p.x - 12, y: p.y - 12, width: 24, height: 24 })
+        })
+      }
+    }
+    labelBoxesRef.current = labelBoxes
   }, [])
 
-  // Track the view React last laid markers out with (gesture delta math needs it).
-  useEffect(() => {
-    layoutViewRef.current = view
-  }, [view])
-
-  // Screen-space marker math (owner spec: tags render at fixed rez in viewport space,
-  // never scaled — only the map zooms). ov = at-rest layout view; overlayTransform =
-  // transient gesture delta so tags track the map between React commits.
-  const ov = view ?? {
-    scale: fitScale,
-    tx: (mapSize.width - MAP_BASIS * fitScale) / 2,
-    ty: (mapSize.height - MAP_BASIS * fitScale) / 2,
-  }
-  const gvp = pendingViewRef.current ?? ov
-  const ovK = gvp.scale / ov.scale
-  const overlayTransform = `translate(${gvp.tx - ovK * ov.tx}px, ${gvp.ty - ovK * ov.ty}px) scale(${ovK})`
-
-
-  // Initialize on first measure; re-clamp (and keep whole-map minimum) on viewport resize.
-  useEffect(() => {
-    setView((cur) => {
-      const fit = Math.min(mapSize.width, mapSize.height) / MAP_BASIS
-      if (!Number.isFinite(fit) || fit <= 0) return cur
-      if (!cur) return clampView({ scale: fit, tx: 0, ty: 0 }, mapSize.width, mapSize.height)
-      return clampView({ ...cur, scale: Math.max(cur.scale, fit) }, mapSize.width, mapSize.height)
+  const requestDraw = useCallback(() => {
+    if (frameRef.current != null) return
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null
+      draw()
     })
-  }, [mapSize.width, mapSize.height, clampView])
+  }, [draw])
 
-  // Switch canvases and re-fit. Both maps are 8192², but a mode change resets the view so the
-  // user lands at the fit view of the new canvas — reusing the same fit math as the init effect
-  // above (clear any in-flight gesture first so the imperative path doesn't fight the reset).
-  const switchMapMode = useCallback((mode: 'world' | 'tree') => {
-    if (mode === mapMode) return
+  const setView = useCallback((next: View) => {
+    const { width, height } = sizeRef.current
+    const scale = clamp(next.scale, fitScale(width, height), MAX_SCALE)
+    viewRef.current = clampView({ ...next, scale }, width, height)
+    requestDraw()
+  }, [requestDraw])
+
+  // Scale by `factor` while keeping the map point under (x, y) where it is.
+  const zoomAt = useCallback((x: number, y: number, factor: number, moveX = 0, moveY = 0) => {
+    const view = viewRef.current
+    if (!view) return
+    const { width, height } = sizeRef.current
+    const scale = clamp(view.scale * factor, fitScale(width, height), MAX_SCALE)
+    const k = scale / view.scale
+    setView({ scale, tx: x + moveX - (x - view.tx) * k, ty: y + moveY - (y - view.ty) * k })
+  }, [setView])
+
+  // Repaint whenever anything the scene shows changes.
+  useEffect(() => {
+    sceneRef.current = scene
+    requestDraw()
+  }, [scene, requestDraw])
+
+  useEffect(() => () => {
+    if (frameRef.current != null) cancelAnimationFrame(frameRef.current)
+    // Clear the handle too: a cancelled frame left in place would block every later draw.
+    frameRef.current = null
+  }, [])
+
+  // Track the viewport size: fit on first measure, then keep the view valid on resize.
+  useEffect(() => {
+    const element = viewportRef.current
+    if (!element) return
+
+    const updateSize = () => {
+      const width = element.clientWidth
+      const height = element.clientHeight
+      if (width === 0 || height === 0) return
+      sizeRef.current = { width, height }
+      const fit = fitScale(width, height)
+      setView(viewRef.current ?? { scale: fit, tx: 0, ty: 0 })
+    }
+
+    updateSize()
+    const observer = new ResizeObserver(updateSize)
+    observer.observe(element)
+    return () => observer.disconnect()
+  }, [setView])
+
+  // Map image: load off-DOM, fall back to the PNG once if the WebP cannot be decoded.
+  useEffect(() => {
+    mapImageRef.current = null
     setMapImageLoaded(false)
     setMapImageError(false)
+    requestDraw()
+    return loadImage(
+      mapImageSrc,
+      (image) => {
+        mapImageRef.current = image
+        setMapImageLoaded(true)
+        requestDraw()
+      },
+      () => {
+        if (mapImageFallbackUrl && mapImageSrc !== mapImageFallbackUrl) {
+          setUseMapImageFallback(true)
+          return
+        }
+        setMapImageError(true)
+      },
+    )
+  }, [mapImageSrc, mapImageFallbackUrl, requestDraw])
+
+  useEffect(() => {
+    const stopFastTravel = loadImage('/palworld-map/fast_travel.webp', (image) => {
+      fastTravelIconRef.current = image
+      requestDraw()
+    })
+    const stopBossTower = loadImage('/palworld-map/boss_tower.webp', (image) => {
+      bossTowerIconRef.current = image
+      requestDraw()
+    })
+    return () => {
+      stopFastTravel()
+      stopBossTower()
+    }
+  }, [requestDraw])
+
+  const switchMapMode = useCallback((mode: 'world' | 'tree') => {
+    if (mode === mapMode) return
     setUseMapImageFallback(false)
-    setMapModeRaw(mode)
-    if (typeof window !== 'undefined') localStorage.setItem('mapMode', mode)
-    pendingViewRef.current = null
-    const fit = Math.min(mapSize.width, mapSize.height) / MAP_BASIS
-    setView(Number.isFinite(fit) && fit > 0 ? clampView({ scale: fit, tx: 0, ty: 0 }, mapSize.width, mapSize.height) : null)
-  }, [mapMode, mapSize.width, mapSize.height, clampView])
-  const mappablePlayers = useMemo(
-    () => players.filter((player) => player.location_x !== 0 || player.location_y !== 0),
-    [players]
-  )
-
-  const fastTravelMarkers = useMemo(
-    () => points.fast_travel.map((point) => ({
-      key: `fast-travel-${point[0]}-${point[1]}`,
-      frac: toMapFraction([point[0], point[1]], activeBounds),
-    })),
-    [activeBounds]
-  )
-
-  const bossTowerMarkers = useMemo(
-    () => points.boss_tower.map((point) => ({
-      key: `boss-tower-${point[0]}-${point[1]}`,
-      frac: toMapFraction([point[0], point[1]], activeBounds),
-    })),
-    [activeBounds]
-  )
+    setMapMode(mode)
+    localStorage.setItem('mapMode', mode)
+    const { width, height } = sizeRef.current
+    setView({ scale: fitScale(width, height), tx: 0, ty: 0 })
+  }, [mapMode, setView])
 
   const sourceRefresh = source?.onRefresh
   const refreshPlayers = useCallback(async () => {
@@ -349,345 +589,93 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
   }, [])
 
   useEffect(() => {
-    const element = mapViewportRef.current
-
-    if (!element) {
-      return
-    }
-
-    const updateSize = () => {
-      setMapSize({
-        width: element.clientWidth || MAP_SIZE_FALLBACK,
-        height: element.clientHeight || MAP_SIZE_FALLBACK,
-      })
-    }
-
-    updateSize()
-
-    const observer = new ResizeObserver(updateSize)
-    observer.observe(element)
-
-    return () => observer.disconnect()
-  }, [])
-
-  useEffect(() => {
     if (!canRefresh || !isPageVisible) {
-      nextAutoRefreshAtRef.current = null
-      setRefreshCountdownMs(refreshIntervalMs)
       return
     }
 
-    const scheduleNextRefresh = () => {
-      nextAutoRefreshAtRef.current = Date.now() + refreshIntervalMs
-      setRefreshCountdownMs(refreshIntervalMs)
-    }
-
-    scheduleNextRefresh()
     void refreshMap()
-
-    const interval = window.setInterval(() => {
-      scheduleNextRefresh()
-      void refreshMap()
-    }, refreshIntervalMs)
-
-    const countdownInterval = window.setInterval(() => {
-      if (!nextAutoRefreshAtRef.current) {
-        return
-      }
-
-      setRefreshCountdownMs(Math.max(0, nextAutoRefreshAtRef.current - Date.now()))
-    }, 250)
-
-    return () => {
-      window.clearInterval(interval)
-      window.clearInterval(countdownInterval)
-    }
+    const interval = window.setInterval(() => void refreshMap(), refreshIntervalMs)
+    return () => window.clearInterval(interval)
   }, [canRefresh, isPageVisible, refreshMap, refreshIntervalMs])
 
-  useEffect(() => {
-    if (!isDragging) {
-      return
-    }
+  const localPoint = (event: { clientX: number; clientY: number }) => {
+    const rect = canvasRef.current?.getBoundingClientRect()
+    return { x: event.clientX - (rect?.left ?? 0), y: event.clientY - (rect?.top ?? 0) }
+  }
 
-    const handleMouseMove = (event: MouseEvent) => {
-      const start = dragStartRef.current
-
-      if (!start) {
-        return
-      }
-
-      const rect = mapViewportRef.current?.getBoundingClientRect()
-      const cur = pendingViewRef.current ?? view
-      if (cur && rect) {
-        commitView(
-          clampView(
-            {
-              scale: cur.scale,
-              tx: start.panX + (event.clientX - start.x),
-              ty: start.panY + (event.clientY - start.y),
-            },
-            rect.width,
-            rect.height,
-          ),
-        )
-      }
-    }
-
-    const handleMouseUp = () => {
-      dragStartRef.current = null
-      setIsDragging(false)
-    }
-
-    window.addEventListener('mousemove', handleMouseMove)
-    window.addEventListener('mouseup', handleMouseUp)
-
-    return () => {
-      window.removeEventListener('mousemove', handleMouseMove)
-      window.removeEventListener('mouseup', handleMouseUp)
-    }
-  }, [isDragging, clampView, commitView, view])
-
-  const handleMapMouseMove = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    const planeRect = mapPlaneRef.current?.getBoundingClientRect()
-
-    if (!planeRect) {
-      return
-    }
-
-    const leftRatio = clamp((event.clientX - planeRect.left) / planeRect.width, 0, 1)
-    const topRatio = clamp((event.clientY - planeRect.top) / planeRect.height, 0, 1)
-    const mapX = -topRatio * 256
-    const mapY = leftRatio * 256
-
-    const next = fromMapPosition([mapX, mapY], activeBounds)
-    setMousePosition((cur) => (cur[0] === next[0] && cur[1] === next[1] ? cur : next))
-  }, [activeBounds])
-
-  const handleWheel = useCallback((event: WheelEvent) => {
-    event.preventDefault()
-    const rect = mapViewportRef.current?.getBoundingClientRect()
-    if (!rect) return
-    const cx = event.clientX - rect.left
-    const cy = event.clientY - rect.top
-    const fit = Math.min(rect.width, rect.height) / MAP_BASIS
-    const base = pendingViewRef.current ?? view ?? { scale: fit, tx: (rect.width - MAP_BASIS * fit) / 2, ty: (rect.height - MAP_BASIS * fit) / 2 }
-    const nextScale = clamp(base.scale * (event.deltaY < 0 ? 1.25 : 0.8), fit, 1.2)
-    const k = nextScale / base.scale
-    // anchor the point under the cursor: it must map to the same viewport position after scaling
-    commitView(clampView({ scale: nextScale, tx: cx - (cx - base.tx) * k, ty: cy - (cy - base.ty) * k }, rect.width, rect.height))
-  }, [clampView, commitView, view])
-
-  useEffect(() => {
-    const element = mapViewportRef.current
-    if (!element) return
-
-    element.addEventListener('wheel', handleWheel, { passive: false })
-    return () => element.removeEventListener('wheel', handleWheel)
-  }, [handleWheel])
-
-  const getTouchDistance = (touches: TouchList) =>
-    Math.hypot(touches[0].clientX - touches[1].clientX, touches[0].clientY - touches[1].clientY)
-
-  const getTouchMidpoint = (touches: TouchList, rect: DOMRect) => ({
-    x: (touches[0].clientX + touches[1].clientX) / 2 - rect.left,
-    y: (touches[0].clientY + touches[1].clientY) / 2 - rect.top,
-  })
-
-  // (Re)initialize the active gesture from the current touch list — used on touchstart and
-  // whenever the finger count changes mid-gesture (e.g. a second finger lands during a pan).
-  const beginTouchGesture = useCallback((touches: TouchList, rect: DOMRect) => {
-    const base = pendingViewRef.current ?? view
-
-    if (touches.length === 1) {
-      touchStateRef.current = {
-        mode: 'pan',
-        x: touches[0].clientX,
-        y: touches[0].clientY,
-        panX: base?.tx ?? 0,
-        panY: base?.ty ?? 0,
-      }
-    } else if (touches.length >= 2) {
-      const mid = getTouchMidpoint(touches, rect)
-      touchStateRef.current = { mode: 'pinch', distance: getTouchDistance(touches), midX: mid.x, midY: mid.y }
-    } else {
-      touchStateRef.current = null
-    }
-  }, [view])
-
-  const handleTouchStart = useCallback((event: TouchEvent) => {
-    const rect = mapViewportRef.current?.getBoundingClientRect()
-    if (!rect) return
-    event.preventDefault()
-    beginTouchGesture(event.touches, rect)
-    setIsDragging(event.touches.length === 1)
-  }, [beginTouchGesture])
-
-  const handleTouchMove = useCallback((event: TouchEvent) => {
-    const rect = mapViewportRef.current?.getBoundingClientRect()
-    const state = touchStateRef.current
-    if (!rect || !state) return
-    event.preventDefault()
-
-    if (state.mode === 'pan' && event.touches.length === 1) {
-      const base = pendingViewRef.current ?? view
-      if (!base) return
-      const touch = event.touches[0]
-      commitView(
-        clampView(
-          {
-            scale: base.scale,
-            tx: state.panX + (touch.clientX - state.x),
-            ty: state.panY + (touch.clientY - state.y),
-          },
-          rect.width,
-          rect.height,
-        ),
-      )
-      return
-    }
-
-    if (state.mode === 'pinch' && event.touches.length >= 2) {
-      const base = pendingViewRef.current ?? view
-      if (!base) return
-      const fit = Math.min(rect.width, rect.height) / MAP_BASIS
-      const newDistance = getTouchDistance(event.touches)
-      const newMid = getTouchMidpoint(event.touches, rect)
-      const k = state.distance > 0 ? newDistance / state.distance : 1
-      const nextScale = clamp(base.scale * k, fit, 1.2)
-      const appliedK = nextScale / base.scale
-      // anchor: the content point under the previous midpoint tracks to the new midpoint,
-      // so pinch-zoom and the incidental two-finger pan it causes both fall out of one formula.
-      const nextTx = newMid.x - appliedK * (state.midX - base.tx)
-      const nextTy = newMid.y - appliedK * (state.midY - base.ty)
-      commitView(clampView({ scale: nextScale, tx: nextTx, ty: nextTy }, rect.width, rect.height))
-      touchStateRef.current = { mode: 'pinch', distance: newDistance, midX: newMid.x, midY: newMid.y }
-      return
-    }
-
-    // Finger count changed mid-gesture — reinitialize instead of computing a bogus delta.
-    beginTouchGesture(event.touches, rect)
-  }, [beginTouchGesture, clampView, commitView, view])
-
-  const handleTouchEnd = useCallback((event: TouchEvent) => {
-    if (event.touches.length === 0) {
-      touchStateRef.current = null
-      setIsDragging(false)
-      return
-    }
-
-    const rect = mapViewportRef.current?.getBoundingClientRect()
-    if (!rect) return
-    beginTouchGesture(event.touches, rect)
-    setIsDragging(event.touches.length === 1)
-  }, [beginTouchGesture])
-
-  useEffect(() => {
-    const element = mapViewportRef.current
-    if (!element) return
-
-    element.addEventListener('touchstart', handleTouchStart, { passive: false })
-    element.addEventListener('touchmove', handleTouchMove, { passive: false })
-    element.addEventListener('touchend', handleTouchEnd, { passive: false })
-    element.addEventListener('touchcancel', handleTouchEnd, { passive: false })
-
-    return () => {
-      element.removeEventListener('touchstart', handleTouchStart)
-      element.removeEventListener('touchmove', handleTouchMove)
-      element.removeEventListener('touchend', handleTouchEnd)
-      element.removeEventListener('touchcancel', handleTouchEnd)
-    }
-  }, [handleTouchStart, handleTouchMove, handleTouchEnd])
-
-  const handleMouseDown = useCallback((event: React.MouseEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
-      return
-    }
-
-    event.preventDefault()
-    dragStartRef.current = {
-      x: event.clientX,
-      y: event.clientY,
-      panX: view?.tx ?? 0,
-      panY: view?.ty ?? 0,
-    }
+  const handlePointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return
+    // Capture keeps move/up events coming even outside the window, so a drag can
+    // never be left "stuck" and yank the map on the next mouse movement.
+    event.currentTarget.setPointerCapture(event.pointerId)
+    pointersRef.current.set(event.pointerId, localPoint(event))
     setIsDragging(true)
-  }, [view?.tx, view?.ty])
+  }
 
-  const playerGroups = useMemo(() => {
-    if (mappablePlayers.length === 0) {
-      return [] as PlayerMarkerGroup[]
-    }
+  const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    const point = localPoint(event)
+    const view = viewRef.current
+    const pointers = pointersRef.current
+    const previous = pointers.get(event.pointerId)
 
-    const shouldUngroup = zoom >= 6
-    const groupScale = fitScale * (1 + zoom * 0.9) // from quantized zoom: stable across gesture frames
-    const thresholdPx = shouldUngroup ? 0 : (38 * (1 - zoom / 6)) / groupScale
-    const positionedPlayers = mappablePlayers.map((player) => ({
-      player,
-      ...toScreenPixels([player.location_x, player.location_y], MAP_BASIS, MAP_BASIS, activeBounds),
-    }))
-    const visited = new Set<number>()
-    const groups: PlayerMarkerGroup[] = []
-
-    for (let i = 0; i < positionedPlayers.length; i += 1) {
-      if (visited.has(i)) {
-        continue
-      }
-
-      const queue = [i]
-      const memberIndexes: number[] = []
-      visited.add(i)
-
-      while (queue.length > 0) {
-        const currentIndex = queue.shift()
-
-        if (currentIndex === undefined) {
-          continue
+    if (view && previous) {
+      if (pointers.size === 1) {
+        setView({ scale: view.scale, tx: view.tx + point.x - previous.x, ty: view.ty + point.y - previous.y })
+      } else {
+        // Pinch: the midpoint of the first two pointers anchors the zoom and carries the pan.
+        const measure = () => {
+          const [a, b] = [...pointers.values()]
+          return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, distance: Math.hypot(a.x - b.x, a.y - b.y) }
         }
-
-        memberIndexes.push(currentIndex)
-        const current = positionedPlayers[currentIndex]
-
-        for (let j = 0; j < positionedPlayers.length; j += 1) {
-          if (visited.has(j)) {
-            continue
-          }
-
-          const candidate = positionedPlayers[j]
-          const distance = Math.hypot(candidate.x - current.x, candidate.y - current.y)
-
-          if (!shouldUngroup && distance <= thresholdPx) {
-            visited.add(j)
-            queue.push(j)
-          }
+        const before = measure()
+        pointers.set(event.pointerId, point)
+        const after = measure()
+        if (before.distance > 0) {
+          zoomAt(before.x, before.y, after.distance / before.distance, after.x - before.x, after.y - before.y)
         }
       }
-
-      const members = memberIndexes.map((index) => positionedPlayers[index])
-
-      groups.push({
-        id: members.map((member) => getPlayerKey(member.player)).join('|'),
-        players: members.map((member) => ({
-          player: member.player,
-          x: member.x,
-          y: member.y,
-        })),
-      })
+      pointers.set(event.pointerId, point)
     }
 
-    return groups
-  }, [mappablePlayers, zoom, fitScale, activeBounds])
+    if (view && event.pointerType === 'mouse') {
+      const size = MAP_BASIS * view.scale
+      const fx = clamp((point.x - view.tx) / size, 0, 1)
+      const fy = clamp((point.y - view.ty) / size, 0, 1)
+      const next = fromMapPosition([-fy * 256, fx * 256], activeBounds)
+      setMousePosition((cur) => (cur[0] === next[0] && cur[1] === next[1] ? cur : next))
 
-  const refreshLabel = useMemo(() => {
-    if (!canRefresh) {
-      return 'Refresh: --'
+      const hit = labelBoxesRef.current.find(
+        (box) => point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height,
+      )
+      if ((hit?.groupId ?? null) !== hoveredGroupRef.current) {
+        hoveredGroupRef.current = hit?.groupId ?? null
+        requestDraw()
+      }
+    }
+  }
+
+  const handlePointerEnd = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    pointersRef.current.delete(event.pointerId)
+    if (pointersRef.current.size === 0) setIsDragging(false)
+  }
+
+  // Wheel needs a non-passive listener to stop the page from scrolling.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const handleWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      const point = localPoint(event)
+      // Lines (Firefox mouse wheels) and pixels (everything else) on one scale;
+      // one wheel notch is about 1.25x, trackpads zoom smoothly.
+      const delta = clamp(event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY, -120, 120)
+      zoomAt(point.x, point.y, Math.exp(-delta * 0.0022))
     }
 
-    if (!isPageVisible) {
-      return 'Refresh: Paused'
-    }
-
-    return `Refresh: ${Math.max(0, Math.ceil(refreshCountdownMs / 1000))}s`
-  }, [canRefresh, isPageVisible, refreshCountdownMs])
+    canvas.addEventListener('wheel', handleWheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', handleWheel)
+  }, [zoomAt])
 
   return (
     <div className="flex h-full w-full flex-col bg-background text-foreground">
@@ -701,7 +689,7 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
             </span>
           </div>
           <p className="mt-1 text-sm text-muted-foreground">
-            Direct image renderer with live player markers from the `players` API.
+            Canvas renderer with live players and guild bases.
           </p>
         </div>
 
@@ -750,6 +738,13 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
                 disabled={mapMode === 'tree'}
               >
                 Boss Towers
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuCheckboxItem
+                checked={showBases}
+                onCheckedChange={setShowBases}
+                onSelect={(event) => event.preventDefault()}
+              >
+                Bases
               </DropdownMenuCheckboxItem>
               <DropdownMenuCheckboxItem
                 checked={showPlayers}
@@ -802,145 +797,22 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
       </div>
 
       <div
-        ref={mapViewportRef}
-        className={`relative min-h-0 w-full flex-1 overflow-hidden bg-background/40 ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
-        style={{ overscrollBehavior: 'contain', touchAction: 'none' }}
-        onMouseMove={handleMapMouseMove}
-        onMouseDown={handleMouseDown}
+        ref={viewportRef}
+        className="relative min-h-0 w-full flex-1 overflow-hidden bg-background/40"
+        style={{ overscrollBehavior: 'contain' }}
       >
-        <div
-          ref={mapPlaneRef}
-          className="absolute left-0 top-0 will-change-transform"
-          style={{
-            width: `${MAP_BASIS}px`,
-            height: `${MAP_BASIS}px`,
-            transform: `translate(${(pendingViewRef.current ?? view)?.tx ?? 0}px, ${(pendingViewRef.current ?? view)?.ty ?? 0}px) scale(${(pendingViewRef.current ?? view)?.scale ?? scale})`,
-            transformOrigin: '0 0',
-          }}
-        >
-          <img
-            src={mapImageSrc}
-            alt={mapMode === 'tree' ? 'Palworld World Tree map' : 'Palworld world map'}
-            className="block h-full w-full select-none object-cover"
-            draggable={false}
-            onLoad={() => {
-              setMapImageLoaded(true)
-              setMapImageError(false)
-            }}
-            onError={() => {
-              setMapImageLoaded(false)
-              if (mapImageFallbackUrl && !useMapImageFallback) {
-                setUseMapImageFallback(true)
-                return
-              }
-              setMapImageError(true)
-            }}
-          />
-
-          <div className="pointer-events-none absolute left-3 top-3 z-30 rounded-full border border-primary/45 bg-primary/15 px-3 py-1 text-xs font-semibold tracking-[0.2em] text-primary">
-            MAP V4
-          </div>
-        </div>
-
-        {/* Marker overlay: parallel layer with identical transform — keeps the image
-            layer's raster UNTOUCHED by periodic marker updates and zoom counter-scaling
-            (owner-diagnosed repaint storm, 2026-07-10) */}
-        <div
-          ref={markerPlaneRef}
-          className="pointer-events-none absolute inset-0 will-change-transform"
-          style={{
-            transform: overlayTransform,
-            transformOrigin: '0 0',
-          }}
-        >
-          {showFastTravels && mapMode === 'world' &&
-            fastTravelMarkers.map((point) => (
-              <img
-                key={point.key}
-                src="/palworld-map/fast_travel.webp"
-                alt=""
-                className="absolute z-20 h-[42px] w-[42px] -translate-x-1/2 -translate-y-1/2 select-none object-contain"
-                style={{
-                  left: `${ov.tx + point.frac.fx * MAP_BASIS * ov.scale}px`,
-                  top: `${ov.ty + point.frac.fy * MAP_BASIS * ov.scale}px`,
-                }}
-                draggable={false}
-              />
-            ))}
-
-          {showBossTowers && mapMode === 'world' &&
-            bossTowerMarkers.map((point) => (
-              <img
-                key={point.key}
-                src="/palworld-map/boss_tower.webp"
-                alt=""
-                className="absolute z-20 h-[42px] w-[42px] -translate-x-1/2 -translate-y-1/2 select-none object-contain"
-                style={{
-                  left: `${ov.tx + point.frac.fx * MAP_BASIS * ov.scale}px`,
-                  top: `${ov.ty + point.frac.fy * MAP_BASIS * ov.scale}px`,
-                }}
-                draggable={false}
-              />
-            ))}
-
-          {showPlayers &&
-            playerGroups.map((group) => {
-              const isCluster = group.players.length > 1
-              const isHovered = hoveredGroupId === group.id
-
-              return (
-                <div key={group.id}>
-                  {group.players.map(({ player, x, y }, index) => {
-                    const offset = getFanoutOffset(index, group.players.length, 1)
-
-                    return (
-                      <div
-                        key={getPlayerKey(player)}
-                        className={`pointer-events-auto absolute ${isHovered ? 'z-40' : 'z-30'}`}
-                        style={{ left: `${ov.tx + x * ov.scale}px`, top: `${ov.ty + y * ov.scale}px` }}
-                        onMouseEnter={() => setHoveredGroupId(group.id)}
-                        onMouseLeave={() => setHoveredGroupId((current) => (current === group.id ? null : current))}
-                      >
-                        <div
-                          className="pointer-events-none absolute left-0 top-0 h-[18px] w-[18px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-primary/45 bg-primary/35 shadow-lg shadow-primary/40"
-                          style={{ transform: 'translate(-50%, -50%)' }}
-                        />
-                        <img
-                          src="/palworld-map/player.webp"
-                          alt=""
-                          className="absolute left-0 top-0 h-[42px] w-[42px] -translate-x-1/2 -translate-y-1/2 select-none object-contain drop-shadow-[0_6px_14px_rgba(15,23,42,0.7)]"
-                          style={{ transform: 'translate(-50%, -50%)' }}
-                          draggable={false}
-                        />
-                        <div
-                          className="absolute left-0 top-0"
-                          style={{
-                            transform: `translate(${offset.x}px, ${offset.y}px)`,
-                            transformOrigin: 'center bottom',
-                          }}
-                        >
-                          <div
-                            className={`absolute left-0 top-0 whitespace-nowrap rounded-full border px-3 py-1 text-[15px] font-semibold shadow-xl transition-all ${
-                              isCluster
-                                ? isHovered
-                                  ? 'border-primary/45 bg-card/95 text-foreground'
-                                  : 'border-border/70 bg-card/90 text-foreground/90'
-                                : 'border-primary/40 bg-card/92 text-foreground'
-                            }`}
-                            style={{
-                              transform: 'translate(-50%, calc(-100% - 12px))',
-                            }}
-                          >
-                            {player.name}
-                          </div>
-                        </div>
-                      </div>
-                    )
-                  })}
-                </div>
-              )
-            })}
-        </div>
+        <canvas
+          ref={canvasRef}
+          className={`absolute inset-0 h-full w-full select-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`}
+          style={{ touchAction: 'none' }}
+          role="img"
+          aria-label={mapMode === 'tree' ? 'Palworld World Tree map' : 'Palworld world map'}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerEnd}
+          onPointerCancel={handlePointerEnd}
+          onLostPointerCapture={handlePointerEnd}
+        />
 
         {!mapImageLoaded && !mapImageError && (
           <div className="absolute inset-0 z-40 flex items-center justify-center bg-background/65">

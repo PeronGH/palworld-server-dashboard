@@ -21,7 +21,7 @@ import {
 import type { Player } from '@/lib/types'
 
 export function OnlinePlayersPanel() {
-  // Roster data arrives via the FIXED 15s combined snapshot in server-context
+  // Roster data arrives via the combined snapshot poll in server-context
   // (owner order 2026-07-14: one call for metrics+players, no configurable
   // poll rates) — this panel renders it and diffs updates for join/leave toasts.
   const {

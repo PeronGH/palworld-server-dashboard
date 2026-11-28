@@ -1,8 +1,8 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -39,6 +38,7 @@ type Server struct {
 	auth       *AuthStore
 	limiter    *RateLimiter
 	palworld   *PalworldClient
+	world      *WorldCache
 	echoes     *AnnounceEchoStore
 	publicView *PublicViewService
 	staticFS   fs.FS
@@ -51,14 +51,16 @@ func New(cfg Config, staticFS fs.FS) *Server {
 		auth:       NewAuthStore(cfg),
 		limiter:    NewRateLimiter(cfg.RateLimitTrustProxy),
 		palworld:   pw,
+		world:      NewWorldCache(cfg, pw),
 		echoes:     NewAnnounceEchoStore(),
-		publicView: NewPublicViewService(cfg, pw),
+		publicView: NewPublicViewService(cfg),
 		staticFS:   staticFS,
 	}
 }
 
-func (s *Server) PalworldClient() *PalworldClient {
-	return s.palworld
+// RunWorldCache polls the game server until ctx ends.
+func (s *Server) RunWorldCache(ctx context.Context) {
+	s.world.Run(ctx)
 }
 
 func (s *Server) Handler() http.Handler {
@@ -315,6 +317,13 @@ func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodGet {
+		if cached, ok := s.cachedRead(decodedPath); ok {
+			cached(w)
+			return
+		}
+	}
+
 	if !s.palworld.Configured() {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMissingGamePassword.Error()})
 		return
@@ -374,45 +383,47 @@ func (s *Server) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !s.palworld.Configured() {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": errMissingGamePassword.Error()})
-		return
-	}
-
-	var (
-		metricsRaw, playersRaw json.RawMessage
-		metricsErr, playersErr error
-		fpsRing                *FpsRingPayload
-		activity               *PlayerActivityPayload
-		wg                     sync.WaitGroup
-	)
-	wg.Add(2)
-	go func() { defer wg.Done(); metricsRaw, metricsErr = s.palworld.GetRaw(r.Context(), "metrics") }()
-	go func() { defer wg.Done(); playersRaw, playersErr = s.palworld.GetRaw(r.Context(), "players") }()
-	if tier == TierAdmin {
-		wg.Add(2)
-		go func() { defer wg.Done(); v := ReadFpsRing(s.cfg.FpsHistoryFile); fpsRing = &v }()
-		go func() { defer wg.Done(); v := ReadPlayerActivity(s.cfg.PlayerActivityFile); activity = &v }()
-	}
-	wg.Wait()
-
-	if err := errors.Join(metricsErr, playersErr); err != nil {
-		log.Printf("[snapshot] error: %v", err)
+	world, err := s.world.Snapshot()
+	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": clientError(err)})
 		return
 	}
 
+	playerHues := map[string]int{}
+	for _, player := range NormalizePlayers(world.Players) {
+		playerHues[playerIdentity(player)] = world.PlayerHue(player)
+	}
 	resp := map[string]any{
-		"metrics": metricsRaw,
-		"players": playersRaw,
+		"metrics":    world.Metrics,
+		"players":    world.Players,
+		"playerHues": playerHues,
+		"bases":      world.Bases,
 	}
-	if fpsRing != nil {
-		resp["fpsHistory"] = fpsRing
-	}
-	if activity != nil {
-		resp["playerActivity"] = activity
+	if tier == TierAdmin {
+		resp["fpsHistory"] = ReadFpsRing(s.cfg.FpsHistoryFile)
+		resp["playerActivity"] = ReadPlayerActivity(s.cfg.PlayerActivityFile)
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// cachedRead answers the proxy reads that the world cache already holds.
+func (s *Server) cachedRead(endpoint string) (func(http.ResponseWriter), bool) {
+	pick := map[string]func(World) json.RawMessage{
+		"metrics": func(w World) json.RawMessage { return w.Metrics },
+		"players": func(w World) json.RawMessage { return w.Players },
+		"info":    func(w World) json.RawMessage { return w.Info },
+	}[endpoint]
+	if pick == nil {
+		return nil, false
+	}
+	return func(w http.ResponseWriter) {
+		world, err := s.world.Snapshot()
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": clientError(err)})
+			return
+		}
+		writeJSONRaw(w, http.StatusOK, pick(world))
+	}, true
 }
 
 func (s *Server) handleFpsHistory(w http.ResponseWriter, r *http.Request) {
@@ -599,12 +610,24 @@ func (s *Server) handlePublicView(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found"})
 		return
 	}
-	snap, maxAgeSec, err := s.publicView.Get()
+	if s.cfg.DemoMode {
+		info := DemoServerInfo()
+		writeJSON(w, http.StatusOK, PublicSnapshot{
+			Info:        PublicInfo{ServerName: info.ServerName, Description: info.Description, Version: info.Version},
+			Metrics:     DemoMetrics(),
+			Players:     s.publicView.toPublicPlayers(World{}, DemoPlayers()),
+			Bases:       []Base{},
+			GeneratedAt: time.Now().UnixMilli(),
+		})
+		return
+	}
+	world, err := s.world.Snapshot()
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Game server is unreachable."})
 		return
 	}
-	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", maxAgeSec))
+	snap := s.publicView.Snapshot(world)
+	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", s.cfg.FpsSampleSeconds))
 	writeJSON(w, http.StatusOK, snap)
 }

@@ -1,7 +1,6 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"log"
 	"os"
@@ -11,7 +10,6 @@ import (
 )
 
 const (
-	activityPollInterval     = 15 * time.Second
 	activityRetentionMs      = int64(30 * 24 * 60 * 60 * 1000)
 	activityMaxEvents        = 10_000
 	activityMaxResponseCount = 500
@@ -132,100 +130,59 @@ func toTrackedPlayers(raw []byte) []TrackedPlayer {
 	return out
 }
 
-func RunPlayerActivitySampler(ctx context.Context, cfg Config, client *PalworldClient) {
-	if !client.Configured() {
-		log.Println("[player-activity] PALWORLD_ADMIN_PASSWORD is not set - sampler not started")
+// activityRecorder turns successive rosters into join/leave events on disk.
+type activityRecorder struct {
+	path         string
+	events       []PlayerActivityEvent
+	pendingWrite bool
+	previous     []TrackedPlayer
+	hasPrevious  bool
+	writeFailed  bool
+}
+
+func newActivityRecorder(cfg Config) *activityRecorder {
+	stored := readActivityFull(cfg.PlayerActivityFile)
+	log.Println("[player-activity] sampling")
+	return &activityRecorder{
+		path:         cfg.PlayerActivityFile,
+		events:       stored.Events,
+		pendingWrite: !stored.Available,
+	}
+}
+
+// reset forgets the last roster after an outage, so the first roster back is a
+// new baseline instead of a burst of joins.
+func (r *activityRecorder) reset() {
+	r.previous = nil
+	r.hasPrevious = false
+}
+
+func (r *activityRecorder) record(players json.RawMessage) {
+	current := toTrackedPlayers(players)
+	nowMs := time.Now().UnixMilli()
+	beforePrune := len(r.events)
+	pruned := sanitizeActivityEvents(r.events, nowMs)
+	var newEvents []PlayerActivityEvent
+	if r.hasPrevious {
+		newEvents = DiffPlayerActivity(r.previous, current, nowMs)
+	}
+	r.events = append(pruned, newEvents...)
+	if len(r.events) > activityMaxEvents {
+		r.events = r.events[len(r.events)-activityMaxEvents:]
+	}
+	if len(newEvents) > 0 || len(pruned) != beforePrune {
+		r.pendingWrite = true
+	}
+	r.previous = current
+	r.hasPrevious = true
+
+	if !r.pendingWrite {
 		return
 	}
-
-	stored := readActivityFull(cfg.PlayerActivityFile)
-	events := stored.Events
-	pendingWrite := !stored.Available
-	var previous []TrackedPlayer
-	hasPrevious := false
-	state := "init"
-
-	noteState := func(next string) {
-		if next == state {
-			return
-		}
-		switch next {
-		case "ok":
-			if state == "init" {
-				log.Println("[player-activity] sampling")
-			} else {
-				log.Println("[player-activity] sampling resumed")
-			}
-		case "unauthorized":
-			log.Println("[player-activity] REST 401 - check PALWORLD_ADMIN_PASSWORD; retrying")
-		case "down":
-			log.Println("[player-activity] REST unreachable - sampling paused")
-		case "write-error":
-			log.Println("[player-activity] cannot write history file; retrying")
-		}
-		state = next
+	err := writeActivityFile(r.path, r.events, nowMs)
+	if err != nil && !r.writeFailed {
+		log.Printf("[player-activity] cannot write %s (%v); retrying", r.path, err)
 	}
-
-	tickOnce := func() {
-		reqCtx, cancel := context.WithTimeout(ctx, samplerHTTPTimeout)
-		status, data, err := client.Do(reqCtx, "GET", []string{"players"}, nil)
-		cancel()
-
-		if err != nil {
-			hasPrevious = false
-			previous = nil
-			noteState("down")
-			return
-		}
-		if status < 200 || status >= 300 {
-			hasPrevious = false
-			previous = nil
-			if status == 401 {
-				noteState("unauthorized")
-			} else {
-				noteState("down")
-			}
-			return
-		}
-
-		current := toTrackedPlayers(data)
-		nowMs := time.Now().UnixMilli()
-		beforePrune := len(events)
-		pruned := sanitizeActivityEvents(events, nowMs)
-		var newEvents []PlayerActivityEvent
-		if hasPrevious {
-			newEvents = DiffPlayerActivity(previous, current, nowMs)
-		}
-		events = append(pruned, newEvents...)
-		if len(events) > activityMaxEvents {
-			events = events[len(events)-activityMaxEvents:]
-		}
-		if len(newEvents) > 0 || len(pruned) != beforePrune {
-			pendingWrite = true
-		}
-		previous = current
-		hasPrevious = true
-
-		if pendingWrite {
-			if err := writeActivityFile(cfg.PlayerActivityFile, events, nowMs); err != nil {
-				noteState("write-error")
-				return
-			}
-			pendingWrite = false
-		}
-		noteState("ok")
-	}
-
-	tickOnce()
-	ticker := time.NewTicker(activityPollInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			tickOnce()
-		}
-	}
+	r.writeFailed = err != nil
+	r.pendingWrite = err != nil
 }

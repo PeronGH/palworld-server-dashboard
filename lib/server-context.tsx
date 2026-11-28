@@ -2,16 +2,7 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { buildPalworldProxyHeaders, buildPalworldProxyPath, normalizePlayersPayload } from './palworld'
-import type {
-  ServerConfig,
-  Player,
-  ConsoleLog,
-  ServerInfo,
-  ServerMetrics,
-  BannedPlayer,
-  FpsSample,
-  PlayerActivityPayload,
-} from './types'
+import type { BannedPlayer, Base, ConsoleLog, FpsSample, Player, PlayerActivityPayload, ServerConfig, ServerInfo, ServerMetrics } from './types'
 
 type ConnectionStatus = 'disconnected' | 'checking' | 'connected'
 
@@ -35,10 +26,11 @@ function resolveFpsWindowMs(raw: unknown): number {
 // ONE combined snapshot request (metrics + players + fps history) per tick via
 // /api/server-snapshot — no separate metrics/roster polls, no runtime-adjustable
 // poll rates. Deployments can tune the cadence at BUILD time via
-// NEXT_PUBLIC_SNAPSHOT_POLL_SECONDS (default 15, clamped 5-120).
+// NEXT_PUBLIC_SNAPSHOT_POLL_SECONDS (default 5, clamped 5-120). The backend
+// answers from its own cache, so this never adds load on the game server.
 const parsedSnapshotPollSeconds = Number.parseInt(process.env.NEXT_PUBLIC_SNAPSHOT_POLL_SECONDS ?? '', 10)
 const SNAPSHOT_POLL_INTERVAL_MS =
-  (Number.isFinite(parsedSnapshotPollSeconds) ? Math.min(Math.max(parsedSnapshotPollSeconds, 5), 120) : 15) * 1000
+  (Number.isFinite(parsedSnapshotPollSeconds) ? Math.min(Math.max(parsedSnapshotPollSeconds, 5), 120) : 5) * 1000
 
 const LEGACY_FPS_HISTORY_STORAGE_KEY = 'fpsHistory'
 const LEGACY_REFRESH_RATE_STORAGE_KEY = 'refreshRateOnlinePlayers'
@@ -141,6 +133,8 @@ interface ServerContextType {
   isConfigured: boolean
   players: Player[]
   setPlayers: (players: Player[]) => void
+  bases: Base[]
+  playerHues: Record<string, number>
   consoleLogs: ConsoleLog[]
   addLog: (log: Omit<ConsoleLog, 'id' | 'timestamp'>) => void
   clearLogs: () => void
@@ -169,6 +163,8 @@ interface ServerContextType {
 interface SnapshotPayload {
   metrics?: ServerMetrics
   players?: unknown
+  bases?: Base[]
+  playerHues?: Record<string, number>
   fpsHistory?: { samples?: FpsSample[]; windowMs?: number }
   playerActivity?: PlayerActivityPayload
   error?: string
@@ -187,6 +183,8 @@ export function useServer() {
 export function ServerProvider({ children }: { children: ReactNode }) {
   const [config, setConfigState] = useState<ServerConfig | null>(null)
   const [players, setPlayersState] = useState<Player[]>([])
+  const [bases, setBases] = useState<Base[]>([])
+  const [playerHues, setPlayerHues] = useState<Record<string, number>>({})
   const [consoleLogs, setConsoleLogs] = useState<ConsoleLog[]>([])
   const [isLoading, setIsLoading] = useState<Record<string, boolean>>({})
   const [isHydrated, setIsHydrated] = useState(false)
@@ -256,6 +254,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   const clearConfig = useCallback(() => {
     setConfigState(null)
     setPlayersState([])
+    setBases([])
     setConsoleLogs([])
     setIsLoading({})
     setConnectionStatus('disconnected')
@@ -462,6 +461,12 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       if (payload.players !== undefined) {
         setPlayers(payload.players as Player[]) // setPlayers normalizes any payload shape
       }
+      if (Array.isArray(payload.bases)) {
+        setBases(payload.bases)
+      }
+      if (payload.playerHues) {
+        setPlayerHues(payload.playerHues)
+      }
       if (payload.fpsHistory && Array.isArray(payload.fpsHistory.samples)) {
         const windowMs = resolveFpsWindowMs(payload.fpsHistory.windowMs)
         setFpsWindowMs(windowMs)
@@ -583,6 +588,8 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     isConfigured: !!config,
     players,
     setPlayers,
+    bases,
+    playerHues,
     consoleLogs,
     addLog,
     clearLogs,
@@ -612,6 +619,8 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     clearConfig,
     players,
     setPlayers,
+    bases,
+    playerHues,
     consoleLogs,
     addLog,
     clearLogs,

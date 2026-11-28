@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 )
 
 type Config struct {
@@ -19,7 +18,6 @@ type Config struct {
 	PalworldRestURL         string
 	PalworldAdminPassword   string
 	PublicViewEnabled       bool
-	PublicViewCacheSeconds  int
 	PublicViewAnonymize     bool
 	RateLimitTrustProxy     bool
 	ChatLogFile             string
@@ -41,10 +39,6 @@ func (c Config) ListenAddr() string {
 
 func (c Config) RestartCancelPath() string {
 	return filepath.Join(filepath.Dir(c.RestartRequestPath), "restart.cancel")
-}
-
-func (c Config) PublicViewCacheTTL() time.Duration {
-	return time.Duration(c.PublicViewCacheSeconds) * time.Second
 }
 
 // LoadDotEnv loads KEY=VALUE pairs from a .env file without overriding variables
@@ -103,7 +97,6 @@ func LoadConfig() Config {
 		PalworldRestURL:        strings.TrimRight(envDefault("PALWORLD_REST_URL", "http://127.0.0.1:8212"), "/"),
 		PalworldAdminPassword:  gamePass,
 		PublicViewEnabled:      envBool("PUBLIC_VIEW_ENABLED"),
-		PublicViewCacheSeconds: envIntClamped("PUBLIC_VIEW_CACHE_SECONDS", 10, 5, 60),
 		PublicViewAnonymize:    envBool("PUBLIC_VIEW_ANONYMIZE_NAMES"),
 		RateLimitTrustProxy:    os.Getenv("RATE_LIMIT_TRUST_PROXY") == "true",
 		ChatLogFile:            strings.TrimSpace(os.Getenv("PALWORLD_CHAT_LOG_FILE")),

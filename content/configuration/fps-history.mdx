@@ -21,7 +21,7 @@ Benefits:
 
 Set `PALWORLD_FPS_SAMPLER=true` (or `1`) on the dashboard process. When it is unset, the sampler code is never loaded — zero extra memory or CPU — and the panel only reads the ring file if something else keeps it up to date.
 
-Once enabled, the sampler polls the game's `/v1/api/metrics` every `FPS_SAMPLE_SECONDS` using the dashboard's existing `PALWORLD_REST_URL` and `PALWORLD_ADMIN_PASSWORD` (the alias `PALWORLD_REAL_ADMIN_PASSWORD` is also accepted). It writes samples to the ring file named by `PALWORLD_FPS_HISTORY_FILE`, and the panel reads that same file — one variable serves both ends.
+Once enabled, the sampler records the game's `/v1/api/metrics` every `FPS_SAMPLE_SECONDS` (the dashboard's one game-server poll) using the dashboard's existing `PALWORLD_REST_URL` and `PALWORLD_ADMIN_PASSWORD` (the alias `PALWORLD_REAL_ADMIN_PASSWORD` is also accepted). It writes samples to the ring file named by `PALWORLD_FPS_HISTORY_FILE`, and the panel reads that same file — one variable serves both ends.
 
 The ring file defaults to `./data/fps-history.json` (`/app/data/fps-history.json` in the container image), which lives inside the existing persisted data volume so history survives restarts.
 
@@ -59,7 +59,7 @@ If the dashboard runs under a hardened systemd unit, make sure the unit can writ
 | Variable | Default | Range | Description |
 | --- | --- | --- | --- |
 | `PALWORLD_FPS_SAMPLER` | `false` | `true`/`1` | Enables the in-process sampler on the dashboard. |
-| `FPS_SAMPLE_SECONDS` | `5` | `1-60` | How often the sampler polls metrics. |
+| `FPS_SAMPLE_SECONDS` | `5` | `1-60` | How often the dashboard polls the game server; each poll adds one FPS sample. |
 | `FPS_WINDOW_MINUTES` | `60` | `5-1440` | How much history to retain. Stamped into the ring as `windowMs` and read back by the panel, so raising it keeps more history and widens the charted window. |
 | `FPS_SANE_MAX` | `65` | `1-100000` | Discards free-running boot-window readings (1000+ fps) that would otherwise blow out the chart. |
 

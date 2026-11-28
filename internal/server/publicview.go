@@ -1,54 +1,26 @@
 package server
 
 import (
-	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
-	"log"
-	"math"
-	"sync"
 	"time"
 )
-
-const (
-	publicViewUpstreamTimeout = 10 * time.Second
-	publicViewErrorHold       = 5 * time.Second
-)
-
-type publicFlight struct {
-	done     chan struct{}
-	snapshot PublicSnapshot
-	err      error
-}
 
 type PublicViewService struct {
 	enabled   bool
 	anonymize bool
-	demoMode  bool
-	ttl       time.Duration
 	salt      string
-	client    *PalworldClient
-
-	mu             sync.Mutex
-	cached         *PublicSnapshot
-	expiresAt      time.Time
-	errorHoldUntil time.Time
-	inFlight       *publicFlight
 }
 
-func NewPublicViewService(cfg Config, client *PalworldClient) *PublicViewService {
+func NewPublicViewService(cfg Config) *PublicViewService {
 	saltBytes := make([]byte, 16)
 	_, _ = rand.Read(saltBytes)
 	return &PublicViewService{
 		enabled:   cfg.PublicViewEnabled,
 		anonymize: cfg.PublicViewAnonymize,
-		demoMode:  cfg.DemoMode,
-		ttl:       cfg.PublicViewCacheTTL(),
 		salt:      hex.EncodeToString(saltBytes),
-		client:    client,
 	}
 }
 
@@ -57,18 +29,11 @@ func (p *PublicViewService) Enabled() bool {
 }
 
 func (p *PublicViewService) pseudonym(player Player) string {
-	identity := player.UserID
-	if identity == "" {
-		identity = player.PlayerID
-	}
-	if identity == "" {
-		identity = player.Name
-	}
-	sum := sha256.Sum256([]byte(p.salt + ":" + identity))
+	sum := sha256.Sum256([]byte(p.salt + ":" + playerIdentity(player)))
 	return "Player-" + hex.EncodeToString(sum[:2])
 }
 
-func (p *PublicViewService) toPublicPlayers(players []Player) []PublicPlayer {
+func (p *PublicViewService) toPublicPlayers(world World, players []Player) []PublicPlayer {
 	out := make([]PublicPlayer, 0, len(players))
 	for _, pl := range players {
 		name := pl.Name
@@ -78,6 +43,8 @@ func (p *PublicViewService) toPublicPlayers(players []Player) []PublicPlayer {
 		out = append(out, PublicPlayer{
 			Name:      name,
 			Level:     pl.Level,
+			Ping:      pl.Ping,
+			Hue:       world.PlayerHue(pl),
 			LocationX: pl.LocationX,
 			LocationY: pl.LocationY,
 		})
@@ -109,93 +76,14 @@ func toPublicMetrics(raw []byte) ServerMetrics {
 	}
 }
 
-func (p *PublicViewService) fetchSnapshot() (PublicSnapshot, error) {
-	if !p.client.Configured() {
-		return PublicSnapshot{}, errMissingGamePassword
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), publicViewUpstreamTimeout)
-	defer cancel()
-
-	var (
-		infoRaw, metricsRaw, playersRaw json.RawMessage
-		infoErr, metricsErr, playersErr error
-		wg                              sync.WaitGroup
-	)
-	wg.Add(3)
-	go func() { defer wg.Done(); infoRaw, infoErr = p.client.GetRaw(ctx, "info") }()
-	go func() { defer wg.Done(); metricsRaw, metricsErr = p.client.GetRaw(ctx, "metrics") }()
-	go func() { defer wg.Done(); playersRaw, playersErr = p.client.GetRaw(ctx, "players") }()
-	wg.Wait()
-
-	if err := errors.Join(infoErr, metricsErr, playersErr); err != nil {
-		return PublicSnapshot{}, err
-	}
+// Snapshot rebuilds the public payload field by field from the cached world, so
+// nothing reaches anonymous visitors unless it is picked here.
+func (p *PublicViewService) Snapshot(world World) PublicSnapshot {
 	return PublicSnapshot{
-		Info:        toPublicInfo(infoRaw),
-		Metrics:     toPublicMetrics(metricsRaw),
-		Players:     p.toPublicPlayers(NormalizePlayers(playersRaw)),
+		Info:        toPublicInfo(world.Info),
+		Metrics:     toPublicMetrics(world.Metrics),
+		Players:     p.toPublicPlayers(world, NormalizePlayers(world.Players)),
+		Bases:       world.Bases,
 		GeneratedAt: time.Now().UnixMilli(),
-	}, nil
-}
-
-// Get returns the allowlisted public snapshot and remaining cache lifetime in seconds.
-func (p *PublicViewService) Get() (PublicSnapshot, int, error) {
-	if p.demoMode {
-		info := DemoServerInfo()
-		return PublicSnapshot{
-			Info:        PublicInfo{ServerName: info.ServerName, Description: info.Description, Version: info.Version},
-			Metrics:     DemoMetrics(),
-			Players:     p.toPublicPlayers(DemoPlayers()),
-			GeneratedAt: time.Now().UnixMilli(),
-		}, int(p.ttl.Seconds()), nil
 	}
-
-	now := time.Now()
-	p.mu.Lock()
-	if p.cached != nil && p.expiresAt.After(now) {
-		snap := *p.cached
-		rem := max(1, int(math.Ceil(p.expiresAt.Sub(now).Seconds())))
-		p.mu.Unlock()
-		return snap, rem, nil
-	}
-	if p.errorHoldUntil.After(now) && p.inFlight == nil {
-		p.mu.Unlock()
-		return PublicSnapshot{}, 0, errors.New("cached upstream error")
-	}
-	if p.inFlight != nil {
-		flight := p.inFlight
-		p.mu.Unlock()
-		<-flight.done
-		if flight.err != nil {
-			return PublicSnapshot{}, 0, flight.err
-		}
-		return flight.snapshot, max(1, int(math.Ceil(p.ttl.Seconds()))), nil
-	}
-
-	flight := &publicFlight{done: make(chan struct{})}
-	p.inFlight = flight
-	p.mu.Unlock()
-
-	snap, err := p.fetchSnapshot()
-	flight.snapshot = snap
-	flight.err = err
-
-	p.mu.Lock()
-	p.inFlight = nil
-	if err != nil {
-		log.Printf("[public-view] snapshot error: %v", err)
-		p.errorHoldUntil = time.Now().Add(publicViewErrorHold)
-	} else {
-		copied := snap
-		p.cached = &copied
-		p.expiresAt = time.Now().Add(p.ttl)
-		p.errorHoldUntil = time.Time{}
-	}
-	p.mu.Unlock()
-	close(flight.done)
-
-	if err != nil {
-		return PublicSnapshot{}, 0, err
-	}
-	return snap, max(1, int(math.Ceil(p.ttl.Seconds()))), nil
 }
