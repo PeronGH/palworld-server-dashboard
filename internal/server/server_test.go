@@ -319,6 +319,7 @@ func TestStaticHandlerRouting(t *testing.T) {
 		"docs/security.html":       {Data: []byte("<h1>security</h1>")},
 		"404.html":                 {Data: []byte("<h1>missing</h1>")},
 		"_next/static/app.js":      {Data: []byte("console.log(1)")},
+		"palworld-map/map.webp":    {Data: []byte("map-bytes")},
 	}
 
 	h := NewStaticHandler(fsys)
@@ -353,9 +354,25 @@ func TestStaticHandlerRouting(t *testing.T) {
 		}
 	}
 
-	// /map redirects to /
-	req := httptest.NewRequest(http.MethodGet, "/map", nil)
+	// A browser holding the file revalidates with its ETag and gets no body back.
+	req := httptest.NewRequest(http.MethodGet, "/palworld-map/map.webp", nil)
 	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	etag := rec.Header().Get("ETag")
+	if rec.Code != http.StatusOK || etag == "" || rec.Header().Get("Cache-Control") != "no-cache" {
+		t.Fatalf("asset: got %d etag=%q cache=%q", rec.Code, etag, rec.Header().Get("Cache-Control"))
+	}
+	req = httptest.NewRequest(http.MethodGet, "/palworld-map/map.webp", nil)
+	req.Header.Set("If-None-Match", etag)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Fatalf("revalidation: expected empty 304, got %d with %d bytes", rec.Code, rec.Body.Len())
+	}
+
+	// /map redirects to /
+	req = httptest.NewRequest(http.MethodGet, "/map", nil)
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/" {
 		t.Fatalf("/map expected 307 -> /, got %d -> %q", rec.Code, rec.Header().Get("Location"))
