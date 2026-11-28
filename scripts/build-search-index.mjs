@@ -57,4 +57,6 @@ for (const file of walk(contentDir)) {
   writePage(routeFromFile(file), titleFromMdx(source, fallback), textFromMdx(source))
 }
 
-execFileSync('pagefind', ['--site', siteDir, '--output-path', 'public/_pagefind'], { stdio: 'inherit' })
+execFileSync(process.execPath, ['node_modules/.bin/pagefind', '--site', siteDir, '--output-path', 'public/_pagefind'], {
+  stdio: 'inherit',
+})

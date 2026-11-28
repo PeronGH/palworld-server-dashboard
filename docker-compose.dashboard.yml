@@ -2,7 +2,7 @@ name: palworld-dashboard
 
 services:
   dashboard:
-    image: ghcr.io/rnz01/palworld-server-dashboard:latest
+    image: ghcr.io/perongh/palworld-server-dashboard:latest
     container_name: palworld-dashboard
     restart: unless-stopped
     user: "0:0"

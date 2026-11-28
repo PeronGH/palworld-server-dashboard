@@ -8,18 +8,18 @@
     "bun": ">=1.2.0"
   },
   "scripts": {
-    "dev": "next dev",
+    "dev": "bun --bun next dev",
     "dev:api": "PORT=3001 go run .",
     "prebuild": "bun scripts/build-search-index.mjs",
-    "build": "next build",
+    "build": "bun --bun next build",
     "postbuild": "bun -e \"require('node:fs').rmSync('out/readme', { recursive: true, force: true })\"",
     "build:go": "go build -o palworld-server-dashboard .",
     "build:all": "bun run build && bun run build:go",
     "start": "./palworld-server-dashboard",
     "postinstall": "bun scripts/patch-nextra-theme-docs.mjs",
-    "typegen": "bun -e \"require('node:fs').rmSync('.next', { recursive: true, force: true })\" && next typegen",
+    "typegen": "bun -e \"require('node:fs').rmSync('.next', { recursive: true, force: true })\" && bun --bun next typegen",
     "lint": "bun run typecheck",
-    "typecheck": "bun run typegen && tsc --noEmit",
+    "typecheck": "bun run typegen && bun --bun tsc --noEmit",
     "test:go": "go test ./...",
     "check": "bun run typecheck && bun run build && bun run test:go && go build -o /dev/null ."
   },
