@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -358,5 +359,46 @@ func TestStaticHandlerRouting(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusTemporaryRedirect || rec.Header().Get("Location") != "/" {
 		t.Fatalf("/map expected 307 -> /, got %d -> %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestUnreachableGameServerReportsConnectFailure(t *testing.T) {
+	// A listener that drops every connection fails the request at once on any platform.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.Close()
+		}
+	}()
+
+	cfg := testConfig(t)
+	cfg.PalworldRestURL = "http://" + ln.Addr().String()
+	h := New(cfg, nil).Handler()
+
+	for path, wantCode := range map[string]int{
+		"/api/server-snapshot": http.StatusBadGateway,
+		"/api/palworld/info":   http.StatusInternalServerError,
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set(adminPasswordHeader, "admin-secret")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+
+		var body struct {
+			Error string `json:"error"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &body)
+		// lib/server-context.tsx matches this text to show "disconnected".
+		if rec.Code != wantCode || body.Error != "Failed to connect to server" {
+			t.Fatalf("%s: got %d %q", path, rec.Code, body.Error)
+		}
 	}
 }

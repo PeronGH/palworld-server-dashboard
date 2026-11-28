@@ -93,6 +93,19 @@ type PlayerActivityPayload struct {
 
 var errMissingGamePassword = errors.New("Server proxy is not configured (missing PALWORLD_ADMIN_PASSWORD).")
 
+// The panel flips to "disconnected" by matching this text, so transport failures
+// must surface it verbatim rather than Go's own error string.
+var errUpstreamUnreachable = errors.New("Failed to connect to server")
+
+// clientError is the message safe to return to the browser: transport detail
+// names the internal REST URL, so it stays in the server log.
+func clientError(err error) string {
+	if errors.Is(err, errUpstreamUnreachable) {
+		return errUpstreamUnreachable.Error()
+	}
+	return err.Error()
+}
+
 type PalworldClient struct {
 	baseURL    string
 	authHeader string
@@ -144,13 +157,13 @@ func (c *PalworldClient) Do(ctx context.Context, method string, segments []strin
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, fmt.Errorf("%w: %v", errUpstreamUnreachable, err)
 	}
 	defer resp.Body.Close()
 
 	data, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
-		return resp.StatusCode, nil, err
+		return resp.StatusCode, nil, fmt.Errorf("%w: %v", errUpstreamUnreachable, err)
 	}
 	return resp.StatusCode, data, nil
 }

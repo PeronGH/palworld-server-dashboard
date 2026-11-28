@@ -332,7 +332,7 @@ func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
 	status, data, err := s.palworld.Do(r.Context(), r.Method, segments, body)
 	if err != nil {
 		log.Printf("[proxy] error: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": clientError(err)})
 		return
 	}
 
@@ -398,7 +398,7 @@ func (s *Server) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
 
 	if err := errors.Join(metricsErr, playersErr); err != nil {
 		log.Printf("[snapshot] error: %v", err)
-		writeJSON(w, http.StatusBadGateway, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": clientError(err)})
 		return
 	}
 
@@ -489,7 +489,7 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {
 	status, data, err := s.palworld.Do(r.Context(), http.MethodPost, []string{"announce"}, payload)
 	if err != nil {
 		log.Printf("[chat] announce error: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": clientError(err)})
 		return
 	}
 	if status < 200 || status >= 300 {
