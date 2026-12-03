@@ -7,7 +7,7 @@ COPY package.json bun.lock ./
 RUN bun install --frozen-lockfile
 
 COPY . .
-RUN bun run build && rm -rf out/readme
+RUN bun run build
 
 FROM golang:1-bookworm AS backend
 

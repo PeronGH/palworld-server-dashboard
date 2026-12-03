@@ -11,7 +11,6 @@ next.user-config.*
 # Environment variables
 .env
 .env.*
-!.env.example
 
 # Runtime state
 data/

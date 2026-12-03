@@ -16,6 +16,4 @@ pnpm-debug.log*
 *.log
 .env
 .env.*
-!.env.example
-public/readme
 
