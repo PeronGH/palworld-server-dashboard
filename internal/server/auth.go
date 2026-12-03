@@ -33,7 +33,6 @@ const (
 	scryptP      = 1
 	scryptKeyLen = 32
 	authCacheTTL = 5 * time.Minute
-	demoPassword = "demo"
 )
 
 type authFileStore struct {
@@ -56,7 +55,6 @@ type AuthStore struct {
 	filePath    string
 	seedAdmin   string
 	seedMod     string
-	demoMode    bool
 	loaded      *authFileStore
 	verifyCache map[[32]byte]cachedTier
 }
@@ -66,7 +64,6 @@ func NewAuthStore(cfg Config) *AuthStore {
 		filePath:    cfg.PanelAuthFile,
 		seedAdmin:   cfg.PanelInitialAdminPass,
 		seedMod:     cfg.PanelInitialModPass,
-		demoMode:    cfg.DemoMode,
 		verifyCache: make(map[[32]byte]cachedTier),
 	}
 }
@@ -176,9 +173,6 @@ func (s *AuthStore) saveLocked(store *authFileStore) error {
 }
 
 func (s *AuthStore) VerifyTier(password string) AccessTier {
-	if s.demoMode && password == demoPassword {
-		return TierAdmin
-	}
 	if password == "" {
 		return TierInvalid
 	}

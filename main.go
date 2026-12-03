@@ -41,9 +41,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if !cfg.DemoMode {
-		go srv.RunWorldCache(ctx)
-	}
+	go srv.RunWorldCache(ctx)
 
 	httpServer := &http.Server{
 		Addr:              cfg.ListenAddr(),
@@ -59,7 +57,7 @@ func main() {
 		_ = httpServer.Shutdown(shutdownCtx)
 	}()
 
-	log.Printf("palworld-server-dashboard listening on http://%s (demo=%v)", cfg.ListenAddr(), cfg.DemoMode)
+	log.Printf("palworld-server-dashboard listening on http://%s", cfg.ListenAddr())
 	if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Fatalf("server error: %v", err)
 	}
@@ -67,7 +65,7 @@ func main() {
 
 func runHealthcheck(port string) int {
 	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%s/api/demo-mode", port))
+	resp, err := client.Get(fmt.Sprintf("http://127.0.0.1:%s/", port))
 	if err != nil {
 		return 1
 	}

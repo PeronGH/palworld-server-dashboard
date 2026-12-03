@@ -66,7 +66,6 @@ func (s *Server) RunWorldCache(ctx context.Context) {
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /api/demo-mode", s.handleDemoMode)
 	mux.HandleFunc("POST /api/auth-tier", s.handleAuthTier)
 	mux.HandleFunc("GET /api/panel-auth/mod-password", s.handleGetModPassword)
 	mux.HandleFunc("POST /api/panel-auth/mod-password", s.handlePostModPassword)
@@ -124,11 +123,6 @@ func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request) (Ac
 	return tier, true
 }
 
-func (s *Server) handleDemoMode(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]bool{"enabled": s.cfg.DemoMode})
-}
-
 func (s *Server) handleAuthTier(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Password string `json:"password"`
@@ -159,7 +153,7 @@ func (s *Server) handleGetModPassword(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin access required."})
 		return
 	}
-	modEnabled := !s.cfg.DemoMode && s.auth.IsModEnabled()
+	modEnabled := s.auth.IsModEnabled()
 	writeJSON(w, http.StatusOK, map[string]bool{"modEnabled": modEnabled})
 }
 
@@ -196,15 +190,6 @@ func (s *Server) handlePostModPassword(w http.ResponseWriter, r *http.Request) {
 	if !disable && utf8.RuneCountInString(modPassword) < minPasswordLen {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": fmt.Sprintf("Mod password must be at least %d characters.", minPasswordLen),
-		})
-		return
-	}
-
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success":    true,
-			"modEnabled": !disable,
-			"message":    "Demo mode: mod access change skipped.",
 		})
 		return
 	}
@@ -246,14 +231,6 @@ func (s *Server) handlePostAdminPassword(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"success": true,
-			"message": "Demo mode: password change skipped.",
-		})
-		return
-	}
-
 	if err := s.auth.SetAdminPassword(body.NewPassword); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error": fmt.Sprintf("Failed to update password: %v", err),
@@ -312,11 +289,6 @@ func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, DemoPalworldResponse(decodedPath, r.Method, tier))
-		return
-	}
-
 	if r.Method == http.MethodGet {
 		if cached, ok := s.cachedRead(decodedPath); ok {
 			cached(w)
@@ -371,18 +343,6 @@ func (s *Server) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.cfg.DemoMode {
-		resp := map[string]any{
-			"metrics": DemoMetrics(),
-			"players": map[string]any{"players": DemoPlayers()},
-		}
-		if tier == TierAdmin {
-			resp["fpsHistory"] = DemoFpsHistory(time.Now())
-		}
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-
 	world, err := s.world.Snapshot()
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": clientError(err)})
@@ -430,10 +390,6 @@ func (s *Server) handleFpsHistory(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.authenticateRequest(w, r); !ok {
 		return
 	}
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, DemoFpsHistory(time.Now()))
-		return
-	}
 	writeJSON(w, http.StatusOK, ReadFpsRing(s.cfg.FpsHistoryFile))
 }
 
@@ -458,12 +414,6 @@ func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminForChat(w, r) {
 		return
 	}
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"events": DemoChatEvents(time.Now(), s.echoes.List()),
-		})
-		return
-	}
 	raw, err := ReadChatLog(r.Context(), s.cfg)
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"events": []ChatEvent{}})
@@ -484,11 +434,6 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {
 	msg := strings.TrimSpace(body.Message)
 	if msg == "" || utf8.RuneCountInString(msg) > maxChatMessage {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid message"})
-		return
-	}
-	if s.cfg.DemoMode {
-		s.echoes.Record(msg)
-		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
 	if !s.palworld.Configured() {
@@ -561,11 +506,6 @@ func (s *Server) handlePostRestart(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, map[string]any{"success": true, "waittime": waittime, "dryRun": true})
-		return
-	}
-
 	payload, _ := json.Marshal(map[string]any{
 		"waittime":    waittime,
 		"message":     message,
@@ -592,10 +532,6 @@ func (s *Server) handleDeleteRestart(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAdminForRestart(w, r) {
 		return
 	}
-	if s.cfg.DemoMode {
-		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-		return
-	}
 	payload, _ := json.Marshal(map[string]any{"cancelledAt": time.Now().UnixMilli()})
 	if err := os.WriteFile(s.cfg.RestartCancelPath(), payload, 0o660); err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to cancel restart: %v", err)})
@@ -608,18 +544,6 @@ func (s *Server) handlePublicView(w http.ResponseWriter, r *http.Request) {
 	if !s.publicView.Enabled() {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found"})
-		return
-	}
-	if s.cfg.DemoMode {
-		info := DemoServerInfo()
-		writeJSON(w, http.StatusOK, PublicSnapshot{
-			Info:        PublicInfo{ServerName: info.ServerName, Description: info.Description, Version: info.Version},
-			Metrics:     DemoMetrics(),
-			Players:     s.publicView.toPublicPlayers(World{}, DemoPlayers()),
-			Offline:     []PublicOfflinePlayer{},
-			Bases:       []Base{},
-			GeneratedAt: time.Now().UnixMilli(),
-		})
 		return
 	}
 	world, err := s.world.Snapshot()

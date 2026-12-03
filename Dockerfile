@@ -26,7 +26,6 @@ FROM debian:bookworm-slim AS runner
 
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
-ENV DEMO_MODE=0
 
 WORKDIR /app
 

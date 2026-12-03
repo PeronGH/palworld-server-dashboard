@@ -11,7 +11,6 @@ import (
 type Config struct {
 	Host                    string
 	Port                    string
-	DemoMode                bool
 	PanelAuthFile           string
 	PanelInitialAdminPass   string
 	PanelInitialModPass     string
@@ -90,7 +89,6 @@ func LoadConfig() Config {
 	return Config{
 		Host:                   host,
 		Port:                   port,
-		DemoMode:               os.Getenv("DEMO_MODE") == "1",
 		PanelAuthFile:          envDefault("PANEL_AUTH_FILE", "./data/panel-auth.json"),
 		PanelInitialAdminPass:  os.Getenv("PANEL_INITIAL_ADMIN_PASSWORD"),
 		PanelInitialModPass:    os.Getenv("PANEL_INITIAL_MOD_PASSWORD"),
