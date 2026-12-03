@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -30,7 +29,6 @@ func testConfig(t *testing.T) Config {
 		PublicViewEnabled:      false,
 		FpsHistoryFile:         filepath.Join(dir, "fps-history.json"),
 		PlayerActivityFile:     filepath.Join(dir, "player-activity.json"),
-		RestartRequestPath:     filepath.Join(dir, "restart.request"),
 	}
 }
 
@@ -175,35 +173,6 @@ func TestDiffPlayerActivity(t *testing.T) {
 	got := DiffPlayerActivity(prev, curr, 123)
 	if len(got) != 2 || got[0] != (PlayerActivityEvent{Timestamp: 123, Type: "join", Name: "Carol", UserID: "u3"}) || got[1] != (PlayerActivityEvent{Timestamp: 123, Type: "leave", Name: "Bob", UserID: "u2"}) {
 		t.Fatalf("unexpected diff: %+v", got)
-	}
-}
-
-func TestServerRestartAndDemoMode(t *testing.T) {
-	cfg := testConfig(t)
-	srv := New(cfg, nil)
-	h := srv.Handler()
-
-	// Admin writes restart request + cancel files
-	req := httptest.NewRequest(http.MethodPost, "/api/server-restart", bytes.NewBufferString(`{"waittime":60,"message":"Reboot"}`))
-	req.Header.Set(adminPasswordHeader, "admin-secret")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin restart expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-	if _, err := os.Stat(cfg.RestartRequestPath); err != nil {
-		t.Fatalf("expected restart request file: %v", err)
-	}
-
-	req = httptest.NewRequest(http.MethodDelete, "/api/server-restart", nil)
-	req.Header.Set(adminPasswordHeader, "admin-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin cancel expected 200, got %d", rec.Code)
-	}
-	if _, err := os.Stat(cfg.RestartCancelPath()); err != nil {
-		t.Fatalf("expected restart cancel file: %v", err)
 	}
 }
 

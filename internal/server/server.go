@@ -7,19 +7,14 @@ import (
 	"io"
 	"io/fs"
 	"log"
-	"math"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
-	"time"
 	"unicode/utf8"
 )
 
 const (
 	minPasswordLen   = 6
-	maxRestartWait   = 1800
 	maxBodyBytes     = 1 << 20
 	maxChatMessage   = 1000
 )
@@ -65,8 +60,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/fps-history", s.handleFpsHistory)
 	mux.HandleFunc("GET /api/chat", s.handleGetChat)
 	mux.HandleFunc("POST /api/chat", s.handlePostChat)
-	mux.HandleFunc("POST /api/server-restart", s.handlePostRestart)
-	mux.HandleFunc("DELETE /api/server-restart", s.handleDeleteRestart)
 	mux.HandleFunc("GET /api/public-view", s.handlePublicView)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found"})
@@ -342,76 +335,6 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.echoes.Record(msg)
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-}
-
-func (s *Server) handlePostRestart(w http.ResponseWriter, r *http.Request) {
-	if !s.authenticateRequest(w, r) {
-		return
-	}
-
-	waittime := 30
-	message := "Server restarting"
-	dryRun := false
-
-	var body struct {
-		Waittime *float64 `json:"waittime"`
-		Message  *string  `json:"message"`
-		DryRun   *bool    `json:"dryRun"`
-	}
-	if err := readJSONBody(r, &body); err == nil {
-		if body.Waittime != nil && !math.IsNaN(*body.Waittime) && !math.IsInf(*body.Waittime, 0) {
-			v := int(math.Floor(*body.Waittime))
-			if v < 0 {
-				v = 0
-			} else if v > maxRestartWait {
-				v = maxRestartWait
-			}
-			waittime = v
-		}
-		if body.Message != nil {
-			runes := []rune(*body.Message)
-			if len(runes) > 180 {
-				runes = runes[:180]
-			}
-			message = string(runes)
-		}
-		if body.DryRun != nil {
-			dryRun = *body.DryRun
-		}
-	}
-
-	payload, _ := json.Marshal(map[string]any{
-		"waittime":    waittime,
-		"message":     message,
-		"dryRun":      dryRun,
-		"requestedAt": time.Now().UnixMilli(),
-	})
-	if err := os.MkdirAll(filepath.Dir(s.cfg.RestartRequestPath), 0o755); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to queue restart: %v", err)})
-		return
-	}
-	tmp := s.cfg.RestartRequestPath + ".tmp"
-	if err := os.WriteFile(tmp, payload, 0o660); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to queue restart: %v", err)})
-		return
-	}
-	if err := os.Rename(tmp, s.cfg.RestartRequestPath); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to queue restart: %v", err)})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "waittime": waittime, "dryRun": dryRun})
-}
-
-func (s *Server) handleDeleteRestart(w http.ResponseWriter, r *http.Request) {
-	if !s.authenticateRequest(w, r) {
-		return
-	}
-	payload, _ := json.Marshal(map[string]any{"cancelledAt": time.Now().UnixMilli()})
-	if err := os.WriteFile(s.cfg.RestartCancelPath(), payload, 0o660); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to cancel restart: %v", err)})
-		return
-	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 

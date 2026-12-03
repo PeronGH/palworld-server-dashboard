@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -18,7 +17,6 @@ type Config struct {
 	PublicViewEnabled       bool
 	PublicViewAnonymize     bool
 	RateLimitTrustProxy     bool
-	RestartRequestPath      string
 	FpsSamplerEnabled       bool
 	FpsHistoryFile          string
 	FpsSampleSeconds        int
@@ -30,10 +28,6 @@ type Config struct {
 
 func (c Config) ListenAddr() string {
 	return c.Host + ":" + c.Port
-}
-
-func (c Config) RestartCancelPath() string {
-	return filepath.Join(filepath.Dir(c.RestartRequestPath), "restart.cancel")
 }
 
 // LoadDotEnv loads KEY=VALUE pairs from a .env file without overriding variables
@@ -92,7 +86,6 @@ func LoadConfig() Config {
 		PublicViewEnabled:      envBool("PUBLIC_VIEW_ENABLED"),
 		PublicViewAnonymize:    envBool("PUBLIC_VIEW_ANONYMIZE_NAMES"),
 		RateLimitTrustProxy:    os.Getenv("RATE_LIMIT_TRUST_PROXY") == "true",
-		RestartRequestPath:     envDefault("PALWORLD_RESTART_REQUEST_PATH", "/run/palworld/restart.request"),
 		FpsSamplerEnabled:      envBool("PALWORLD_FPS_SAMPLER"),
 		FpsHistoryFile:         envDefault("PALWORLD_FPS_HISTORY_FILE", "./data/fps-history.json"),
 		FpsSampleSeconds:       envIntClamped("FPS_SAMPLE_SECONDS", 5, 1, 60),

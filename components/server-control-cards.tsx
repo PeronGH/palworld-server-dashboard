@@ -5,7 +5,6 @@ import { createPortal } from 'react-dom'
 import { cn } from '@/lib/utils'
 import { InfoPanel } from '@/components/status-bar'
 import { useServer } from '@/lib/server-context'
-import { buildPalworldProxyHeaders } from '@/lib/palworld'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -66,7 +65,6 @@ export function PanelSection({
 interface PresetMessage {
   label: string
   message: string
-  reminders?: { delayMs: number; message: string }[]
   tone?: 'warning' | 'success' | 'info' | 'neutral'
 }
 
@@ -80,43 +78,6 @@ const QUICK_MESSAGE_TONE_CLASS: Record<NonNullable<PresetMessage['tone']>, strin
 function getQuickMessageToneClass(preset: PresetMessage) {
   return QUICK_MESSAGE_TONE_CLASS[preset.tone ?? 'neutral']
 }
-
-const RESTART_PRESET_MESSAGES: PresetMessage[] = [
-  {
-    label: '⚠ Restart in 1 min',
-    message: '⚠ Server will restart in 1 minute. Please find a safe spot!',
-    tone: 'warning',
-    reminders: [
-      { delayMs: 30_000, message: '⚠ Server restarting in 30 seconds!' },
-      { delayMs: 50_000, message: '⚠ Server restarting in 10 seconds!' },
-    ],
-  },
-  {
-    label: '⚠ Restart in 5 min',
-    message: '⚠ Server will restart in 5 minutes.',
-    tone: 'warning',
-    reminders: [
-      { delayMs:  60_000, message: '⚠ Server restarting in 4 minutes.' },
-      { delayMs: 120_000, message: '⚠ Server restarting in 3 minutes.' },
-      { delayMs: 180_000, message: '⚠ Server restarting in 2 minutes.' },
-      { delayMs: 240_000, message: '⚠ Server restarting in 1 minute!' },
-      { delayMs: 270_000, message: '⚠ Server restarting in 30 seconds!' },
-      { delayMs: 290_000, message: '⚠ Server restarting in 10 seconds!' },
-    ],
-  },
-  {
-    label: '⚠ Restart in 10 min',
-    message: '⚠ Server will restart in 10 minutes.',
-    tone: 'warning',
-    reminders: [
-      { delayMs: 300_000, message: '⚠ Server restarting in 5 minutes.' },
-      { delayMs: 480_000, message: '⚠ Server restarting in 2 minutes!' },
-      { delayMs: 540_000, message: '⚠ Server restarting in 1 minute!' },
-      { delayMs: 570_000, message: '⚠ Server restarting in 30 seconds!' },
-      { delayMs: 590_000, message: '⚠ Server restarting in 10 seconds!' },
-    ],
-  },
-]
 
 // Quick messages grouped for the Announcements card: info/status first,
 // then event/gameplay callouts, then maintenance/warning-adjacent last.
@@ -257,101 +218,15 @@ export function AnnouncementCard() {
 }
 
 export function ServerManagementCard() {
-  const { apiCall, isLoading, config } = useServer()
+  const { apiCall, isLoading } = useServer()
   const [confirmAction, setConfirmAction] = useState<'shutdown' | 'stop' | null>(null)
   const [isProcessing, setIsProcessing] = useState(false)
-  const [activeSchedule, setActiveSchedule] = useState<{ label: string; endsAt: number } | null>(null)
-  const [remaining, setRemaining] = useState(0)
-  const timerRefs = useRef<ReturnType<typeof setTimeout>[]>([])
-
-  useEffect(() => {
-    if (!activeSchedule) return
-    const iv = setInterval(() => {
-      const left = Math.max(0, activeSchedule.endsAt - Date.now())
-      setRemaining(left)
-      if (left === 0) {
-        setActiveSchedule(null)
-        clearInterval(iv)
-      }
-    }, 500)
-    return () => clearInterval(iv)
-  }, [activeSchedule])
-
-  const clearScheduleTimers = () => {
-    timerRefs.current.forEach(clearTimeout)
-    timerRefs.current = []
-    setActiveSchedule(null)
-  }
-
-  useEffect(() => {
-    return () => {
-      timerRefs.current.forEach(clearTimeout)
-      timerRefs.current = []
-    }
-  }, [])
-
   const announceSilently = async (text: string) => {
     try {
       await apiCall('announce', 'POST', { message: text })
     } catch {
       // Silently fail announcement
     }
-  }
-
-  const triggerServerRestart = async (waittimeSec: number, message: string): Promise<boolean> => {
-    if (!config) return false
-    const headers = new Headers(buildPalworldProxyHeaders(config))
-    headers.set('Content-Type', 'application/json')
-    const res = await fetch('/api/server-restart', {
-      method: 'POST',
-      headers,
-      cache: 'no-store',
-      body: JSON.stringify({ waittime: waittimeSec, message }),
-    })
-    return res.ok
-  }
-
-  const scheduleRestart = async (preset: PresetMessage) => {
-    const lastReminderMs = preset.reminders?.length
-      ? preset.reminders[preset.reminders.length - 1].delayMs
-      : 0
-    const waittimeMs = lastReminderMs + 10_000
-
-    clearScheduleTimers()
-    try {
-      const ok = await triggerServerRestart(Math.round(waittimeMs / 1000), preset.message)
-      if (!ok) {
-        toast.error('Failed to schedule restart — is the server host integration set up?')
-        return
-      }
-      setActiveSchedule({ label: preset.label, endsAt: Date.now() + waittimeMs })
-      setRemaining(waittimeMs)
-      toast.success('Restart scheduled — the server will come back automatically')
-    } catch {
-      toast.error('Failed to schedule restart')
-    }
-  }
-
-  const cancelRestartSchedule = async () => {
-    clearScheduleTimers()
-    if (!config) {
-      toast.info('Schedule cancelled')
-      return
-    }
-    try {
-      const headers = new Headers(buildPalworldProxyHeaders(config))
-      await fetch('/api/server-restart', { method: 'DELETE', headers, cache: 'no-store' })
-      toast.success('Restart cancelled — players notified')
-    } catch {
-      toast.info('Cancel request failed to send')
-    }
-  }
-
-  const formatRemaining = (ms: number) => {
-    const s = Math.ceil(ms / 1000)
-    const m = Math.floor(s / 60)
-    const sec = s % 60
-    return m > 0 ? `${m}m ${sec}s` : `${sec}s`
   }
 
   const saveWorldAndAnnounce = async (): Promise<boolean> => {
@@ -425,51 +300,9 @@ export function ServerManagementCard() {
       <PanelSection
         title="Server Management"
         subtitle="Command Deck"
-        status={isProcessing || activeSchedule ? 'pending' : 'active'}
+        status={isProcessing ? 'pending' : 'active'}
         contentClassName="mt-0 flex flex-1 flex-col gap-3"
       >
-          {activeSchedule && (
-            <div className="flex items-center justify-between gap-2 rounded-lg border border-warning/30 bg-warning/10 px-3 py-2 text-xs">
-              <div className="flex items-center gap-2">
-                <span className="status-dot h-2 w-2 shrink-0 animate-pulse rounded-full bg-warning" />
-                <span className="text-warning font-medium">{activeSchedule.label}</span>
-                <span className="text-muted-foreground">
-                  — next reminder in <span className="font-mono font-semibold text-foreground">{formatRemaining(remaining)}</span>
-                </span>
-              </div>
-              <Button
-                size="sm"
-                variant="ghost"
-                className="h-6 px-2 text-xs text-destructive hover:text-destructive"
-                onClick={cancelRestartSchedule}
-              >
-                Cancel
-              </Button>
-            </div>
-          )}
-
-          <div className="space-y-1.5 rounded-lg border border-amber-500/25 bg-amber-500/5 p-2.5">
-            <p className="text-[11px] font-semibold text-amber-300">Restart Schedules</p>
-            <p className="text-[10px] leading-relaxed text-amber-200/85">
-              Triggering a restart announces a countdown to players, then performs a graceful save-and-restart on the
-              host — the server comes back automatically, no manual start needed. Hit Cancel to abort before it fires.
-            </p>
-            <div className="flex flex-wrap gap-1.5">
-              {RESTART_PRESET_MESSAGES.map((preset) => (
-                <Button
-                  key={preset.label}
-                  onClick={() => scheduleRestart(preset)}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="h-auto whitespace-normal px-2 py-1 text-left text-xs"
-                >
-                  {preset.label}
-                </Button>
-              ))}
-            </div>
-          </div>
-
           <div className="mx-auto flex w-full max-w-sm flex-col gap-3">
           <Button
             onClick={saveWorld}
