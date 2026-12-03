@@ -154,7 +154,7 @@ export function PublicView() {
   const { info, metrics } = snapshot
 
   return (
-    <div className="flex h-dvh w-full flex-col">
+    <div className="flex min-h-dvh w-full flex-col lg:h-dvh">
       <header className="border-b border-border/60 bg-card/70 px-4 py-3 backdrop-blur">
         <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
           <div className="min-w-0">
@@ -188,8 +188,8 @@ export function PublicView() {
         </div>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <div className="relative min-h-0 flex-1 overflow-hidden bg-card/60">
+      <div className="flex flex-1 flex-col lg:min-h-0 lg:flex-row">
+        <div className="relative bg-card/60 lg:min-h-0 lg:flex-1 lg:overflow-hidden">
           <LiveMap
             source={{
               players: mapPlayers,
@@ -202,7 +202,7 @@ export function PublicView() {
           />
         </div>
 
-        <aside className="flex max-h-48 shrink-0 flex-col border-t border-border/60 bg-card/40 backdrop-blur lg:max-h-none lg:w-72 lg:border-l lg:border-t-0">
+        <aside className="flex shrink-0 grow flex-col border-t border-border/60 bg-card/40 backdrop-blur lg:w-72 lg:flex-none lg:border-l lg:border-t-0">
           <div className="flex items-center gap-2 border-b border-border/60 px-4 py-3">
             <UsersIcon className="h-4 w-4 text-primary" />
             <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.2em] text-foreground">
@@ -212,7 +212,7 @@ export function PublicView() {
               {snapshot.players.length}
             </Badge>
           </div>
-          <ScrollArea className="min-h-0 flex-1">
+          <ScrollArea className="lg:min-h-0 lg:flex-1">
             {snapshot.players.length === 0 && (snapshot.offline ?? []).length === 0 ? (
               <p className="px-4 py-6 text-center text-sm text-muted-foreground">No players online.</p>
             ) : (

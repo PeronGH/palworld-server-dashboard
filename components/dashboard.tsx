@@ -109,7 +109,7 @@ export function Dashboard() {
             </div>
           </div>
         ) : (
-          <div key="map-tab" className="dashboard-tab-content dashboard-tab-content-animate flex h-dvh w-full flex-col">
+          <div key="map-tab" className="dashboard-tab-content dashboard-tab-content-animate flex min-h-dvh w-full flex-col lg:h-dvh">
             <StatusBar
               variant={connectionStatus === 'connected' ? 'info' : connectionStatus === 'checking' ? 'default' : 'alert'}
               leftContent={
@@ -126,7 +126,7 @@ export function Dashboard() {
               }
             />
 
-            <div className="relative min-h-0 w-full flex-1 overflow-hidden bg-card/60">
+            <div className="relative flex w-full flex-1 flex-col bg-card/60 lg:min-h-0 lg:overflow-hidden">
               <HUDCornerFrame position="top-left" size={48} className="hidden lg:block" />
               <HUDCornerFrame position="top-right" size={48} className="hidden lg:block" />
               <HUDCornerFrame position="bottom-left" size={48} className="hidden lg:block" />

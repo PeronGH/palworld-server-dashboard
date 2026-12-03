@@ -680,7 +680,7 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
   }, [zoomAt])
 
   return (
-    <div className="flex h-full w-full flex-col bg-background text-foreground">
+    <div className="flex h-full w-full grow flex-col bg-background text-foreground lg:min-h-0">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-border/60 bg-card/70 px-4 py-3 backdrop-blur">
         <div>
           <div className="flex items-center gap-2 text-lg font-semibold">
@@ -800,7 +800,7 @@ export function LiveMap({ activeTab = 'map', onTabChange, source }: LiveMapProps
 
       <div
         ref={viewportRef}
-        className="relative min-h-0 w-full flex-1 overflow-hidden bg-background/40"
+        className="relative aspect-square max-h-[80dvh] w-full grow overflow-hidden bg-background/40 lg:aspect-auto lg:max-h-none lg:min-h-0 lg:flex-1"
         style={{ overscrollBehavior: 'contain' }}
       >
         <canvas
