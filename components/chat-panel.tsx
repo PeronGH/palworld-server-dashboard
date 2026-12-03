@@ -11,45 +11,26 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import { toast } from 'sonner'
-import { SendIcon, UserIcon, BanIcon } from 'lucide-react'
+import { SendIcon } from 'lucide-react'
 import { createPortal } from 'react-dom'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu'
-import { usePlayerActions } from '@/components/use-player-actions'
-import type { Player } from '@/lib/types'
 
-// Poll cadence for the live chat/presence feed (mirrors palcon's terminal tail).
 const CHAT_POLL_INTERVAL_MS = 4 * 1000
 
-// Announcements sent from the web are prefixed with a configurable label so
-// they read as coming from an operator in-game. Defaults to "[Admin] ".
-const CHAT_SENDER_PREFIX = process.env.NEXT_PUBLIC_CHAT_SENDER_PREFIX ?? '[Admin] '
-const CHAT_SENDER_LABEL = CHAT_SENDER_PREFIX.trim() || 'Admin'
+// Announcements sent from the web are prefixed so they read as coming from
+// an operator in-game.
+const CHAT_SENDER_PREFIX = '[Admin] '
 
 type ChatEvent = {
-  type: 'chat' | 'join' | 'leave'
   ts: string
   name: string
   text?: string
 }
 
 function eventKey(event: ChatEvent, index: number) {
-  return `${event.ts}|${event.type}|${event.name}|${index}`
+  return `${event.ts}|${event.name}|${index}`
 }
 
-function ChatRow({
-  event,
-  player,
-  onAction,
-}: {
-  event: ChatEvent
-  player?: Player
-  onAction: (type: 'kick' | 'ban', player: Player) => void
-}) {
+function ChatRow({ event }: { event: ChatEvent }) {
   const rowRef = useRef<HTMLDivElement | null>(null)
   const [timePos, setTimePos] = useState<{ left: number; top: number } | null>(null)
 
@@ -71,43 +52,9 @@ function ChatRow({
       className="flex items-start gap-2 border-b border-border/20 px-4 py-1.5 hover:bg-secondary/20"
     >
       <span className="min-w-0 break-words leading-relaxed">
-        {event.type === 'chat' ? (
-          <>
-            {player ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button
-                    type="button"
-                    className="cursor-pointer font-semibold text-foreground underline-offset-2 hover:underline"
-                  >
-                    {event.name || 'unknown'}
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" className="w-40">
-                  <DropdownMenuItem onClick={() => onAction('kick', player)}>
-                    <UserIcon className="mr-2 h-4 w-4" />
-                    Kick Player
-                  </DropdownMenuItem>
-                  <DropdownMenuItem
-                    onClick={() => onAction('ban', player)}
-                    className="text-destructive focus:text-destructive"
-                  >
-                    <BanIcon className="mr-2 h-4 w-4" />
-                    Ban Player
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <b className="font-semibold text-foreground">{event.name || 'unknown'}</b>
-            )}
-            <span className="text-foreground/40">: </span>
-            <span className="text-foreground/90">{event.text}</span>
-          </>
-        ) : event.type === 'join' ? (
-          <span className="text-green-500/90">→ {event.name} joined</span>
-        ) : (
-          <span className="text-muted-foreground">← {event.name} left</span>
-        )}
+        <b className="font-semibold text-foreground">{event.name || 'unknown'}</b>
+        <span className="text-foreground/40">: </span>
+        <span className="text-foreground/90">{event.text}</span>
       </span>
       {timePos &&
         typeof document !== 'undefined' &&
@@ -125,8 +72,7 @@ function ChatRow({
 }
 
 export function ChatPanel() {
-  const { config, players } = useServer()
-  const { setConfirmAction, confirmDialog } = usePlayerActions()
+  const { config } = useServer()
   const [events, setEvents] = useState<ChatEvent[]>([])
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
@@ -154,7 +100,7 @@ export function ChatPanel() {
         if (!response.ok) return
         const data = (await response.json()) as { events?: ChatEvent[] }
         if (!cancelled && Array.isArray(data.events)) {
-          setEvents(data.events.filter((e: ChatEvent) => e.type === 'chat'))
+          setEvents(data.events)
         }
       } catch {
         // Transient network hiccup — keep the last feed we had.
@@ -222,7 +168,7 @@ export function ChatPanel() {
   return (
     <PanelSection
       title="Chat"
-      subtitle="Live Game Chat"
+      subtitle="Sent Messages"
       status="active"
       className="min-h-[34rem]"
       contentClassName="mt-0 flex min-h-0 flex-1 flex-col gap-3"
@@ -233,7 +179,7 @@ export function ChatPanel() {
 
         <div className="relative z-10 flex items-center gap-2 border-b border-border/50 px-4 py-2">
           <div className="status-dot h-1.5 w-1.5 rounded-full bg-green-500 shadow-[0_0_4px_rgba(34,197,94,0.6)]" />
-          <span className="text-[10px] uppercase tracking-widest text-foreground/80">Live Game Chat</span>
+          <span className="text-[10px] uppercase tracking-widest text-foreground/80">Sent Messages</span>
           <span className="ml-auto font-mono text-[10px] text-foreground/40">{events.length}</span>
         </div>
 
@@ -245,17 +191,12 @@ export function ChatPanel() {
           >
             {events.length === 0 ? (
               <div className="flex h-full items-center justify-center px-4 py-8 text-center font-mono text-[10px] uppercase tracking-[0.24em] text-muted-foreground">
-                No chat yet. Player messages will appear here.
+                No messages sent yet.
               </div>
             ) : (
               events.map((event, index) => (
-              <ChatRow
-                key={eventKey(event, index)}
-                event={event}
-                player={players.find((p) => p.name === event.name)}
-                onAction={(type, player) => setConfirmAction({ type, player })}
-              />
-            ))
+                <ChatRow key={eventKey(event, index)} event={event} />
+              ))
             )}
           </div>
         </div>
@@ -266,7 +207,7 @@ export function ChatPanel() {
         <Input
           value={input}
           onChange={(event) => setInput(event.target.value)}
-          placeholder={`Message as ${CHAT_SENDER_LABEL}…`}
+          placeholder="Message as [Admin]…"
           disabled={sending}
           aria-label="Chat message"
           className="flex-1 font-mono text-xs"
@@ -281,7 +222,6 @@ export function ChatPanel() {
           <span className="hidden sm:inline">Send</span>
         </Button>
       </form>
-      {confirmDialog}
     </PanelSection>
   )
 }

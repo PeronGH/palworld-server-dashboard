@@ -307,13 +307,7 @@ func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
 	if !s.authenticateRequest(w, r) {
 		return
 	}
-	raw, err := ReadChatLog(r.Context(), s.cfg)
-	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"events": []ChatEvent{}})
-		return
-	}
-	merged := MergeChatEvents(ParseChatEvents(raw), s.echoes.List())
-	writeJSON(w, http.StatusOK, map[string]any{"events": merged})
+	writeJSON(w, http.StatusOK, map[string]any{"events": s.echoes.List()})
 }
 
 func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {

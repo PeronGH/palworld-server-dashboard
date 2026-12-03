@@ -18,9 +18,6 @@ type Config struct {
 	PublicViewEnabled       bool
 	PublicViewAnonymize     bool
 	RateLimitTrustProxy     bool
-	ChatLogFile             string
-	DockerContainer         string
-	SystemdUnit             string
 	RestartRequestPath      string
 	FpsSamplerEnabled       bool
 	FpsHistoryFile          string
@@ -95,9 +92,6 @@ func LoadConfig() Config {
 		PublicViewEnabled:      envBool("PUBLIC_VIEW_ENABLED"),
 		PublicViewAnonymize:    envBool("PUBLIC_VIEW_ANONYMIZE_NAMES"),
 		RateLimitTrustProxy:    os.Getenv("RATE_LIMIT_TRUST_PROXY") == "true",
-		ChatLogFile:            strings.TrimSpace(os.Getenv("PALWORLD_CHAT_LOG_FILE")),
-		DockerContainer:        strings.TrimSpace(os.Getenv("PALWORLD_DOCKER_CONTAINER")),
-		SystemdUnit:            envDefault("PALWORLD_SYSTEMD_UNIT", "palworld"),
 		RestartRequestPath:     envDefault("PALWORLD_RESTART_REQUEST_PATH", "/run/palworld/restart.request"),
 		FpsSamplerEnabled:      envBool("PALWORLD_FPS_SAMPLER"),
 		FpsHistoryFile:         envDefault("PALWORLD_FPS_HISTORY_FILE", "./data/fps-history.json"),

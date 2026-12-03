@@ -178,27 +178,6 @@ func TestDiffPlayerActivity(t *testing.T) {
 	}
 }
 
-func TestChatParsingAndCRIStripping(t *testing.T) {
-	raw := strings.Join([]string{
-		"2026-07-01T10:00:00.000Z stdout F [2026-07-01 10:00:00] [LOG] Alice 127.0.0.1:1234 joined the server.",
-		"2026-07-01T10:01:00.000Z stdout F [2026-07-01 10:01:00] [CHAT] <Alice> hello world",
-		"2026-07-01T10:02:00.000Z stdout F [2026-07-01 10:02:00] [LOG] Alice left the server.",
-	}, "\n")
-	events := ParseChatEvents(StripCRIPrefixes(raw))
-	if len(events) != 3 {
-		t.Fatalf("expected 3 events, got %d: %+v", len(events), events)
-	}
-	if events[0].Type != "join" || events[0].Name != "Alice" {
-		t.Fatalf("unexpected join event: %+v", events[0])
-	}
-	if events[1].Type != "chat" || events[1].Name != "Alice" || events[1].Text != "hello world" {
-		t.Fatalf("unexpected chat event: %+v", events[1])
-	}
-	if events[2].Type != "leave" || events[2].Name != "Alice" {
-		t.Fatalf("unexpected leave event: %+v", events[2])
-	}
-}
-
 func TestServerRestartAndDemoMode(t *testing.T) {
 	cfg := testConfig(t)
 	srv := New(cfg, nil)
