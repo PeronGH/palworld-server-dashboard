@@ -134,7 +134,7 @@ func (r *fpsRecorder) record(metrics json.RawMessage) {
 		return
 	}
 	if *m.ServerFPS > float64(r.cfg.FpsSaneMax) {
-		log.Printf("[fps-sampler] DROP: serverfps=%v > FPS_SANE_MAX=%d (boot-window artifact) — sample discarded", *m.ServerFPS, r.cfg.FpsSaneMax)
+		log.Printf("[fps-sampler] DROP: serverfps=%v > %d (boot-window artifact) — sample discarded", *m.ServerFPS, r.cfg.FpsSaneMax)
 		return
 	}
 
@@ -146,7 +146,7 @@ func (r *fpsRecorder) record(metrics json.RawMessage) {
 	}
 	err := writeFpsRing(r.cfg.FpsHistoryFile, r.samples, nowMs, r.windowMs, r.cadenceMs)
 	if err != nil && !r.writeFailed {
-		log.Printf("[fps-sampler] cannot write %s (%v) — check PALWORLD_FPS_HISTORY_FILE points somewhere writable; retrying", r.cfg.FpsHistoryFile, err)
+		log.Printf("[fps-sampler] cannot write %s (%v); retrying", r.cfg.FpsHistoryFile, err)
 	}
 	r.writeFailed = err != nil
 }

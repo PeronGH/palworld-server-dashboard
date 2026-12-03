@@ -69,12 +69,12 @@ type PublicOfflinePlayer struct {
 }
 
 type PublicSnapshot struct {
-	Info        PublicInfo     `json:"info"`
-	Metrics     ServerMetrics  `json:"metrics"`
-	Players     []PublicPlayer `json:"players"`
+	Info        PublicInfo            `json:"info"`
+	Metrics     ServerMetrics         `json:"metrics"`
+	Players     []PublicPlayer        `json:"players"`
 	Offline     []PublicOfflinePlayer `json:"offline"`
-	Bases       []Base         `json:"bases"`
-	GeneratedAt int64          `json:"generatedAt"`
+	Bases       []Base                `json:"bases"`
+	GeneratedAt int64                 `json:"generatedAt"`
 }
 
 type FpsSample struct {

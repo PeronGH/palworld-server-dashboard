@@ -1,47 +1,15 @@
 package server
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"time"
 )
 
-type PublicViewService struct {
-	enabled   bool
-	anonymize bool
-	salt      string
-}
-
-func NewPublicViewService(cfg Config) *PublicViewService {
-	saltBytes := make([]byte, 16)
-	_, _ = rand.Read(saltBytes)
-	return &PublicViewService{
-		enabled:   cfg.PublicViewEnabled,
-		anonymize: cfg.PublicViewAnonymize,
-		salt:      hex.EncodeToString(saltBytes),
-	}
-}
-
-func (p *PublicViewService) Enabled() bool {
-	return p.enabled
-}
-
-func (p *PublicViewService) pseudonym(identity string) string {
-	sum := sha256.Sum256([]byte(p.salt + ":" + identity))
-	return "Player-" + hex.EncodeToString(sum[:2])
-}
-
-func (p *PublicViewService) toPublicPlayers(world World, players []Player) []PublicPlayer {
+func toPublicPlayers(world World, players []Player) []PublicPlayer {
 	out := make([]PublicPlayer, 0, len(players))
 	for _, pl := range players {
-		name := pl.Name
-		if p.anonymize {
-			name = p.pseudonym(playerIdentity(pl))
-		}
 		out = append(out, PublicPlayer{
-			Name:      name,
+			Name:      pl.Name,
 			Level:     pl.Level,
 			Ping:      pl.Ping,
 			Hue:       world.PlayerHue(pl),
@@ -76,23 +44,23 @@ func toPublicMetrics(raw []byte) ServerMetrics {
 	}
 }
 
-// Snapshot rebuilds the public payload field by field from the cached world, so
+// publicSnapshot rebuilds the public payload field by field from the cached world, so
 // nothing reaches anonymous visitors unless it is picked here.
-func (p *PublicViewService) Snapshot(world World) PublicSnapshot {
+func publicSnapshot(world World) PublicSnapshot {
 	online := NormalizePlayers(world.Players)
 	return PublicSnapshot{
 		Info:        toPublicInfo(world.Info),
 		Metrics:     toPublicMetrics(world.Metrics),
-		Players:     p.toPublicPlayers(world, online),
-		Offline:     p.offlinePlayers(world.Known, online),
+		Players:     toPublicPlayers(world, online),
+		Offline:     offlinePlayers(world.Known, online),
 		Bases:       world.Bases,
 		GeneratedAt: time.Now().UnixMilli(),
 	}
 }
 
 // offlinePlayers lists known players who are not in the current roster, with
-// when they were last seen. Names follow the same anonymization as online ones.
-func (p *PublicViewService) offlinePlayers(known []KnownPlayer, online []Player) []PublicOfflinePlayer {
+// when they were last seen.
+func offlinePlayers(known []KnownPlayer, online []Player) []PublicOfflinePlayer {
 	onlineKeys := make(map[string]struct{}, len(online))
 	for _, pl := range online {
 		onlineKeys[knownKey(pl.UserID, pl.Name)] = struct{}{}
@@ -102,11 +70,7 @@ func (p *PublicViewService) offlinePlayers(known []KnownPlayer, online []Player)
 		if _, ok := onlineKeys[knownKey(pl.UserID, pl.Name)]; ok {
 			continue
 		}
-		name := pl.Name
-		if p.anonymize {
-			name = p.pseudonym(knownKey(pl.UserID, pl.Name))
-		}
-		out = append(out, PublicOfflinePlayer{Name: name, LastSeen: pl.LastSeen})
+		out = append(out, PublicOfflinePlayer{Name: pl.Name, LastSeen: pl.LastSeen})
 	}
 	return out
 }

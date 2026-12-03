@@ -3,27 +3,22 @@ package server
 import (
 	"bufio"
 	"os"
-	"strconv"
 	"strings"
 )
 
 type Config struct {
-	Host                    string
-	Port                    string
-	PanelAuthFile           string
-	PanelInitialAdminPass   string
-	PalworldRestURL         string
-	PalworldAdminPassword   string
-	PublicViewEnabled       bool
-	PublicViewAnonymize     bool
-	RateLimitTrustProxy     bool
-	FpsSamplerEnabled       bool
-	FpsHistoryFile          string
-	FpsSampleSeconds        int
-	FpsWindowMinutes        int
-	FpsSaneMax              int
-	PlayerActivityEnabled   bool
-	PlayerActivityFile      string
+	Host                  string
+	Port                  string
+	PanelAuthFile         string
+	PanelInitialAdminPass string
+	PalworldRestURL       string
+	PalworldAdminPassword string
+	RateLimitTrustProxy   bool
+	FpsHistoryFile        string
+	FpsSampleSeconds      int
+	FpsWindowMinutes      int
+	FpsSaneMax            int
+	PlayerActivityFile    string
 }
 
 func (c Config) ListenAddr() string {
@@ -68,31 +63,19 @@ func LoadDotEnv(path string) {
 }
 
 func LoadConfig() Config {
-	host := envDefault("HOSTNAME", "0.0.0.0")
-	port := envDefault("PORT", "3000")
-
-	gamePass := os.Getenv("PALWORLD_ADMIN_PASSWORD")
-	if gamePass == "" {
-		gamePass = os.Getenv("PALWORLD_REAL_ADMIN_PASSWORD")
-	}
-
 	return Config{
-		Host:                   host,
-		Port:                   port,
-		PanelAuthFile:          envDefault("PANEL_AUTH_FILE", "./data/panel-auth.json"),
-		PanelInitialAdminPass:  os.Getenv("PANEL_INITIAL_ADMIN_PASSWORD"),
-		PalworldRestURL:        strings.TrimRight(envDefault("PALWORLD_REST_URL", "http://127.0.0.1:8212"), "/"),
-		PalworldAdminPassword:  gamePass,
-		PublicViewEnabled:      envBool("PUBLIC_VIEW_ENABLED"),
-		PublicViewAnonymize:    envBool("PUBLIC_VIEW_ANONYMIZE_NAMES"),
-		RateLimitTrustProxy:    os.Getenv("RATE_LIMIT_TRUST_PROXY") == "true",
-		FpsSamplerEnabled:      envBool("PALWORLD_FPS_SAMPLER"),
-		FpsHistoryFile:         envDefault("PALWORLD_FPS_HISTORY_FILE", "./data/fps-history.json"),
-		FpsSampleSeconds:       envIntClamped("FPS_SAMPLE_SECONDS", 5, 1, 60),
-		FpsWindowMinutes:       envIntClamped("FPS_WINDOW_MINUTES", 60, 5, 1440),
-		FpsSaneMax:             envIntClamped("FPS_SANE_MAX", 65, 1, 100000),
-		PlayerActivityEnabled:  envBool("PALWORLD_PLAYER_ACTIVITY"),
-		PlayerActivityFile:     envDefault("PALWORLD_PLAYER_ACTIVITY_FILE", "./data/player-activity.json"),
+		Host:                  envDefault("HOSTNAME", "0.0.0.0"),
+		Port:                  envDefault("PORT", "3000"),
+		PanelAuthFile:         "./data/panel-auth.json",
+		PanelInitialAdminPass: os.Getenv("PANEL_INITIAL_ADMIN_PASSWORD"),
+		PalworldRestURL:       strings.TrimRight(envDefault("PALWORLD_REST_URL", "http://127.0.0.1:8212"), "/"),
+		PalworldAdminPassword: os.Getenv("PALWORLD_ADMIN_PASSWORD"),
+		RateLimitTrustProxy:   os.Getenv("RATE_LIMIT_TRUST_PROXY") == "true",
+		FpsHistoryFile:        "./data/fps-history.json",
+		FpsSampleSeconds:      5,
+		FpsWindowMinutes:      60,
+		FpsSaneMax:            65,
+		PlayerActivityFile:    "./data/player-activity.json",
 	}
 }
 
@@ -101,27 +84,4 @@ func envDefault(key, fallback string) string {
 		return v
 	}
 	return fallback
-}
-
-func envBool(key string) bool {
-	v := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
-	return v == "1" || v == "true"
-}
-
-func envIntClamped(key string, fallback, lo, hi int) int {
-	raw := strings.TrimSpace(os.Getenv(key))
-	if raw == "" {
-		return fallback
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
-	}
-	if n < lo {
-		return lo
-	}
-	if n > hi {
-		return hi
-	}
-	return n
 }

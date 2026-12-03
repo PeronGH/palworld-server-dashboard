@@ -14,33 +14,31 @@ import (
 )
 
 const (
-	minPasswordLen   = 6
-	maxBodyBytes     = 1 << 20
-	maxChatMessage   = 1000
+	minPasswordLen = 6
+	maxBodyBytes   = 1 << 20
+	maxChatMessage = 1000
 )
 
 type Server struct {
-	cfg        Config
-	auth       *AuthStore
-	limiter    *RateLimiter
-	palworld   *PalworldClient
-	world      *WorldCache
-	echoes     *AnnounceEchoStore
-	publicView *PublicViewService
-	staticFS   fs.FS
+	cfg      Config
+	auth     *AuthStore
+	limiter  *RateLimiter
+	palworld *PalworldClient
+	world    *WorldCache
+	echoes   *AnnounceEchoStore
+	staticFS fs.FS
 }
 
 func New(cfg Config, staticFS fs.FS) *Server {
 	pw := NewPalworldClient(cfg.PalworldRestURL, cfg.PalworldAdminPassword)
 	return &Server{
-		cfg:        cfg,
-		auth:       NewAuthStore(cfg),
-		limiter:    NewRateLimiter(cfg.RateLimitTrustProxy),
-		palworld:   pw,
-		world:      NewWorldCache(cfg, pw),
-		echoes:     NewAnnounceEchoStore(),
-		publicView: NewPublicViewService(cfg),
-		staticFS:   staticFS,
+		cfg:      cfg,
+		auth:     NewAuthStore(cfg),
+		limiter:  NewRateLimiter(cfg.RateLimitTrustProxy),
+		palworld: pw,
+		world:    NewWorldCache(cfg, pw),
+		echoes:   NewAnnounceEchoStore(),
+		staticFS: staticFS,
 	}
 }
 
@@ -226,7 +224,7 @@ func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
 	if status < 200 || status >= 300 {
 		msg := fmt.Sprintf("Server responded with %d: %s", status, string(data))
 		if status == http.StatusUnauthorized {
-			msg = "Palworld REST admin password is incorrect (check PALWORLD_ADMIN_PASSWORD or PALWORLD_REAL_ADMIN_PASSWORD)."
+			msg = "Palworld REST admin password is incorrect (check PALWORLD_ADMIN_PASSWORD)."
 		}
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
@@ -259,10 +257,10 @@ func (s *Server) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
 		playerHues[playerIdentity(player)] = world.PlayerHue(player)
 	}
 	resp := map[string]any{
-		"metrics":    world.Metrics,
-		"players":    world.Players,
-		"playerHues": playerHues,
-		"bases":      world.Bases,
+		"metrics":        world.Metrics,
+		"players":        world.Players,
+		"playerHues":     playerHues,
+		"bases":          world.Bases,
 		"fpsHistory":     ReadFpsRing(s.cfg.FpsHistoryFile),
 		"playerActivity": ReadPlayerActivity(s.cfg.PlayerActivityFile),
 	}
@@ -339,18 +337,13 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePublicView(w http.ResponseWriter, r *http.Request) {
-	if !s.publicView.Enabled() {
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "Not found"})
-		return
-	}
 	world, err := s.world.Snapshot()
 	if err != nil {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "Game server is unreachable."})
 		return
 	}
-	snap := s.publicView.Snapshot(world)
+	snap := publicSnapshot(world)
 	w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", s.cfg.FpsSampleSeconds))
 	writeJSON(w, http.StatusOK, snap)
 }

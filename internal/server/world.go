@@ -99,12 +99,8 @@ func (c *WorldCache) Run(ctx context.Context) {
 		c.fail(errMissingGamePassword)
 		return
 	}
-	if c.cfg.FpsSamplerEnabled {
-		c.fps = newFpsRecorder(c.cfg)
-	}
-	if c.cfg.PlayerActivityEnabled {
-		c.activity = newActivityRecorder(c.cfg)
-	}
+	c.fps = newFpsRecorder(c.cfg)
+	c.activity = newActivityRecorder(c.cfg)
 
 	ticker := time.NewTicker(time.Duration(c.cfg.FpsSampleSeconds) * time.Second)
 	defer ticker.Stop()

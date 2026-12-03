@@ -25,12 +25,9 @@ function resolveFpsWindowMs(raw: unknown): number {
 
 // ONE combined snapshot request (metrics + players + fps history) per tick via
 // /api/server-snapshot — no separate metrics/roster polls, no runtime-adjustable
-// poll rates. Deployments can tune the cadence at BUILD time via
-// NEXT_PUBLIC_SNAPSHOT_POLL_SECONDS (default 5, clamped 5-120). The backend
-// answers from its own cache, so this never adds load on the game server.
-const parsedSnapshotPollSeconds = Number.parseInt(process.env.NEXT_PUBLIC_SNAPSHOT_POLL_SECONDS ?? '', 10)
-const SNAPSHOT_POLL_INTERVAL_MS =
-  (Number.isFinite(parsedSnapshotPollSeconds) ? Math.min(Math.max(parsedSnapshotPollSeconds, 5), 120) : 5) * 1000
+// poll rates. The backend answers from its own cache, so this never adds load
+// on the game server.
+const SNAPSHOT_POLL_INTERVAL_MS = 5000
 
 const LEGACY_FPS_HISTORY_STORAGE_KEY = 'fpsHistory'
 const LEGACY_REFRESH_RATE_STORAGE_KEY = 'refreshRateOnlinePlayers'

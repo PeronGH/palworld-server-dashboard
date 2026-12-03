@@ -20,15 +20,14 @@ func testConfig(t *testing.T) Config {
 	t.Helper()
 	dir := t.TempDir()
 	return Config{
-		Host:                   "127.0.0.1",
-		Port:                   "0",
-		PanelAuthFile:          filepath.Join(dir, "panel-auth.json"),
-		PanelInitialAdminPass:  "admin-secret",
-		PalworldRestURL:        "http://127.0.0.1:8212",
-		PalworldAdminPassword:  "game-secret",
-		PublicViewEnabled:      false,
-		FpsHistoryFile:         filepath.Join(dir, "fps-history.json"),
-		PlayerActivityFile:     filepath.Join(dir, "player-activity.json"),
+		Host:                  "127.0.0.1",
+		Port:                  "0",
+		PanelAuthFile:         filepath.Join(dir, "panel-auth.json"),
+		PanelInitialAdminPass: "admin-secret",
+		PalworldRestURL:       "http://127.0.0.1:8212",
+		PalworldAdminPassword: "game-secret",
+		FpsHistoryFile:        filepath.Join(dir, "fps-history.json"),
+		PlayerActivityFile:    filepath.Join(dir, "player-activity.json"),
 	}
 }
 
@@ -106,8 +105,6 @@ func TestPublicViewServesAllowlistedCache(t *testing.T) {
 
 	cfg := testConfig(t)
 	cfg.PalworldRestURL = upstream.URL
-	cfg.PublicViewEnabled = true
-	cfg.PublicViewAnonymize = true
 	// History holds one player who is offline now and the one who is online.
 	history := `{"updatedAt":1,"events":[],"players":[{"userId":"steam_999","name":"Bob","lastSeen":1000},{"userId":"steam_123","name":"Alice","lastSeen":900}]}`
 	if err := os.WriteFile(cfg.PlayerActivityFile, []byte(history), 0o644); err != nil {
@@ -136,7 +133,7 @@ func TestPublicViewServesAllowlistedCache(t *testing.T) {
 		t.Fatalf("public requests reached upstream: %d calls after the poll's %d", got, polled)
 	}
 
-	for _, secret := range []string{"SECRET-GUID", "SECRET-GUILD-ID", "1.2.3.4", "steam_123", "Alice", "steam_999", "Bob"} {
+	for _, secret := range []string{"SECRET-GUID", "SECRET-GUILD-ID", "1.2.3.4", "steam_123", "steam_999"} {
 		if strings.Contains(raw, secret) {
 			t.Fatalf("public-view leaked sensitive value %q in %s", secret, raw)
 		}
@@ -146,11 +143,11 @@ func TestPublicViewServesAllowlistedCache(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &snap); err != nil {
 		t.Fatalf("unmarshal snapshot: %v", err)
 	}
-	if len(snap.Players) != 1 || !strings.HasPrefix(snap.Players[0].Name, "Player-") || snap.Players[0].Ping != 20 {
-		t.Fatalf("expected one anonymized player with ping, got %+v", snap.Players)
+	if len(snap.Players) != 1 || snap.Players[0].Name != "Alice" || snap.Players[0].Ping != 20 {
+		t.Fatalf("expected one player with ping, got %+v", snap.Players)
 	}
-	if len(snap.Offline) != 1 || !strings.HasPrefix(snap.Offline[0].Name, "Player-") || snap.Offline[0].LastSeen != 1000 {
-		t.Fatalf("expected only the absent player as offline, anonymized, got %+v", snap.Offline)
+	if len(snap.Offline) != 1 || snap.Offline[0].Name != "Bob" || snap.Offline[0].LastSeen != 1000 {
+		t.Fatalf("expected only the absent player as offline, got %+v", snap.Offline)
 	}
 	want := Base{GuildName: "Builders", Hue: hueOf("SECRET-GUILD-ID" + "Builders"), LocationX: 100, LocationY: 200}
 	if len(snap.Bases) != 1 || snap.Bases[0] != want {
@@ -178,13 +175,13 @@ func TestDiffPlayerActivity(t *testing.T) {
 
 func TestStaticHandlerRouting(t *testing.T) {
 	fsys := fstest.MapFS{
-		"index.html":               {Data: []byte("<h1>home</h1>")},
-		"view.html":                {Data: []byte("<h1>view</h1>")},
-		"docs.html":                {Data: []byte("<h1>docs</h1>")},
-		"docs/security.html":       {Data: []byte("<h1>security</h1>")},
-		"404.html":                 {Data: []byte("<h1>missing</h1>")},
-		"_next/static/app.js":      {Data: []byte("console.log(1)")},
-		"palworld-map/map.webp":    {Data: []byte("map-bytes")},
+		"index.html":            {Data: []byte("<h1>home</h1>")},
+		"view.html":             {Data: []byte("<h1>view</h1>")},
+		"docs.html":             {Data: []byte("<h1>docs</h1>")},
+		"docs/security.html":    {Data: []byte("<h1>security</h1>")},
+		"404.html":              {Data: []byte("<h1>missing</h1>")},
+		"_next/static/app.js":   {Data: []byte("console.log(1)")},
+		"palworld-map/map.webp": {Data: []byte("map-bytes")},
 	}
 
 	h := NewStaticHandler(fsys)
