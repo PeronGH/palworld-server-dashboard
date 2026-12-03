@@ -6,7 +6,6 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -19,14 +18,6 @@ import (
 	"golang.org/x/crypto/scrypt"
 )
 
-type AccessTier string
-
-const (
-	TierAdmin   AccessTier = "admin"
-	TierMod     AccessTier = "mod"
-	TierInvalid AccessTier = "invalid"
-)
-
 const (
 	scryptN      = 16384
 	scryptR      = 8
@@ -36,35 +27,27 @@ const (
 )
 
 type authFileStore struct {
-	Version   int     `json:"version"`
-	Admin     string  `json:"admin"`
-	Mod       *string `json:"mod"`
-	UpdatedAt string  `json:"updatedAt"`
+	Version   int    `json:"version"`
+	Admin     string `json:"admin"`
+	UpdatedAt string `json:"updatedAt"`
 }
 
-type cachedTier struct {
-	tier AccessTier
-	exp  time.Time
-}
-
-// AuthStore manages the panel's own admin and optional mod login credentials
-// as scrypt hashes in a writable JSON file, with a short-lived in-memory cache
+// AuthStore manages the panel's own admin login credential
+// as a scrypt hash in a writable JSON file, with a short-lived in-memory cache
 // for the per-request hot path.
 type AuthStore struct {
 	mu          sync.Mutex
 	filePath    string
 	seedAdmin   string
-	seedMod     string
 	loaded      *authFileStore
-	verifyCache map[[32]byte]cachedTier
+	verifyCache map[[32]byte]time.Time
 }
 
 func NewAuthStore(cfg Config) *AuthStore {
 	return &AuthStore{
 		filePath:    cfg.PanelAuthFile,
 		seedAdmin:   cfg.PanelInitialAdminPass,
-		seedMod:     cfg.PanelInitialModPass,
-		verifyCache: make(map[[32]byte]cachedTier),
+		verifyCache: make(map[[32]byte]time.Time),
 	}
 }
 
@@ -131,18 +114,9 @@ func (s *AuthStore) loadLocked() *authFileStore {
 	if err != nil {
 		return nil
 	}
-	var modHash *string
-	if s.seedMod != "" {
-		h, err := hashPassword(s.seedMod)
-		if err != nil {
-			return nil
-		}
-		modHash = &h
-	}
 	store := &authFileStore{
 		Version:   1,
 		Admin:     adminHash,
-		Mod:       modHash,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
 	}
 	if err := s.saveLocked(store); err != nil {
@@ -172,58 +146,29 @@ func (s *AuthStore) saveLocked(store *authFileStore) error {
 	return nil
 }
 
-func (s *AuthStore) VerifyTier(password string) AccessTier {
+func (s *AuthStore) VerifyAdmin(password string) bool {
 	if password == "" {
-		return TierInvalid
+		return false
 	}
 
 	key := sha256.Sum256([]byte(password))
-	now := time.Now()
 
 	s.mu.Lock()
-	if hit, ok := s.verifyCache[key]; ok && hit.exp.After(now) {
+	if exp, ok := s.verifyCache[key]; ok && exp.After(time.Now()) {
 		s.mu.Unlock()
-		return hit.tier
+		return true
 	}
 	store := s.loadLocked()
-	var adminHash, modHash string
-	if store != nil {
-		adminHash = store.Admin
-		if store.Mod != nil {
-			modHash = *store.Mod
-		}
-	}
 	s.mu.Unlock()
 
-	if adminHash == "" {
-		return TierInvalid
+	if store == nil || !verifyHash(password, store.Admin) {
+		return false
 	}
 
-	// Check mod first so a mod==admin collision resolves to the lower privilege.
-	tier := TierInvalid
-	if modHash != "" && verifyHash(password, modHash) {
-		tier = TierMod
-	} else if verifyHash(password, adminHash) {
-		tier = TierAdmin
-	}
-
-	if tier != TierInvalid {
-		s.mu.Lock()
-		s.verifyCache[key] = cachedTier{tier: tier, exp: time.Now().Add(authCacheTTL)}
-		s.mu.Unlock()
-	}
-	return tier
-}
-
-func (s *AuthStore) VerifyAdmin(password string) bool {
-	return s.VerifyTier(password) == TierAdmin
-}
-
-func (s *AuthStore) IsModEnabled() bool {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	store := s.loadLocked()
-	return store != nil && store.Mod != nil && *store.Mod != ""
+	s.verifyCache[key] = time.Now().Add(authCacheTTL)
+	s.mu.Unlock()
+	return true
 }
 
 func (s *AuthStore) SetAdminPassword(newPassword string) error {
@@ -233,38 +178,9 @@ func (s *AuthStore) SetAdminPassword(newPassword string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cur := s.loadLocked()
-	next := &authFileStore{
+	return s.saveLocked(&authFileStore{
 		Version:   1,
 		Admin:     hash,
 		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	if cur != nil {
-		next.Mod = cur.Mod
-	}
-	return s.saveLocked(next)
-}
-
-func (s *AuthStore) SetModPassword(newPassword *string) error {
-	var modHash *string
-	if newPassword != nil {
-		h, err := hashPassword(*newPassword)
-		if err != nil {
-			return err
-		}
-		modHash = &h
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	cur := s.loadLocked()
-	if cur == nil {
-		return errors.New("panel auth not initialized")
-	}
-	next := &authFileStore{
-		Version:   cur.Version,
-		Admin:     cur.Admin,
-		Mod:       modHash,
-		UpdatedAt: time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	return s.saveLocked(next)
+	})
 }

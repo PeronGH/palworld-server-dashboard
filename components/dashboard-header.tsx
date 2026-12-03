@@ -127,17 +127,15 @@ export function DashboardHeader({ activeTab = 'dashboard', onTabChange, onPlayer
 
             {/* Right: theme, roster (<xl), disconnect */}
             <div className="flex w-full flex-wrap items-center gap-2 xl:w-auto xl:justify-self-end">
-              {config?.accessTier === 'admin' && (
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={() => setSettingsOpen(true)}
-                  aria-label="Panel settings"
-                  className="h-8 w-8"
-                >
-                  <SettingsIcon className="h-3.5 w-3.5" />
-                </Button>
-              )}
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={() => setSettingsOpen(true)}
+                aria-label="Panel settings"
+                className="h-8 w-8"
+              >
+                <SettingsIcon className="h-3.5 w-3.5" />
+              </Button>
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button

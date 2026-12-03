@@ -91,9 +91,6 @@ function normalizeServerConfig(config: StoredServerConfig | ServerConfig | null)
     restApiPort: String(config.restApiPort ?? '').trim(),
     gamePort: String(config.gamePort ?? DEFAULT_GAME_PORT).trim() || DEFAULT_GAME_PORT,
     adminPassword: String(config.adminPassword ?? ''),
-    // View selection only — the proxy re-derives the tier from the password
-    // on every request, so a tampered stored tier gains nothing server-side.
-    accessTier: config.accessTier === 'mod' ? 'mod' : 'admin',
   }
 }
 
@@ -427,7 +424,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   }, [config, addLog])
 
   // ONE combined snapshot per tick (owner order 2026-07-14): /api/server-snapshot
-  // returns metrics + players (+ the server-side 1h FPS ring for admin tier) in
+  // returns metrics + players + the server-side 1h FPS ring in
   // a single request. The panel never polls those endpoints separately.
   const fetchSnapshot = useCallback(async () => {
     if (!config) {
@@ -524,15 +521,9 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     // Metrics + players + fps history ride the combined snapshot.
     void fetchSnapshot()
 
-    // MOD tier never requests settings — the proxy allowlist would 403 it.
-    const isModTier = config.accessTier === 'mod'
-    const settingsPromise: Promise<Record<string, unknown> | null> = isModTier
-      ? Promise.resolve(null)
-      : apiCall<Record<string, unknown>>('settings')
-
     const results = await Promise.allSettled([
       apiCall<ServerInfo>('info'),
-      settingsPromise,
+      apiCall<Record<string, unknown>>('settings'),
     ])
 
     const [infoResult, settingsResult] = results
@@ -543,9 +534,7 @@ export function ServerProvider({ children }: { children: ReactNode }) {
       console.warn('Failed to fetch server info:', infoResult.reason)
     }
 
-    if (isModTier) {
-      // No settings state for the mod widget.
-    } else if (settingsResult.status === 'fulfilled') {
+    if (settingsResult.status === 'fulfilled') {
       setSettings(settingsResult.value)
     } else {
       console.warn('Failed to fetch settings:', settingsResult.reason)

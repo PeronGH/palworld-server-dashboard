@@ -13,7 +13,6 @@ type Config struct {
 	Port                    string
 	PanelAuthFile           string
 	PanelInitialAdminPass   string
-	PanelInitialModPass     string
 	PalworldRestURL         string
 	PalworldAdminPassword   string
 	PublicViewEnabled       bool
@@ -91,7 +90,6 @@ func LoadConfig() Config {
 		Port:                   port,
 		PanelAuthFile:          envDefault("PANEL_AUTH_FILE", "./data/panel-auth.json"),
 		PanelInitialAdminPass:  os.Getenv("PANEL_INITIAL_ADMIN_PASSWORD"),
-		PanelInitialModPass:    os.Getenv("PANEL_INITIAL_MOD_PASSWORD"),
 		PalworldRestURL:        strings.TrimRight(envDefault("PALWORLD_REST_URL", "http://127.0.0.1:8212"), "/"),
 		PalworldAdminPassword:  gamePass,
 		PublicViewEnabled:      envBool("PUBLIC_VIEW_ENABLED"),

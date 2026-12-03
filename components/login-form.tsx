@@ -11,7 +11,7 @@ import { LOGIN_TRANSITION_SESSION_KEY } from '@/lib/session-keys'
 import { InfoPanel, StatusBar } from '@/components/status-bar'
 import { Terminal } from '@/components/terminal'
 import { KeyIcon, Loader2Icon, CheckCircle2Icon, XCircleIcon } from 'lucide-react'
-import type { AccessTier, ServerConfig } from '@/lib/types'
+import type { ServerConfig } from '@/lib/types'
 
 const SERVER_CONFIG_STORAGE_KEY = 'serverConfig'
 const VALIDATION_DEBOUNCE_MS = 500
@@ -110,9 +110,7 @@ async function validateServerConnection(config: LoginConfigPayload, signal?: Abo
   }
 }
 
-// Resolve the panel access tier for the entered password. Passwords are only
-// compared server-side; the response carries the tier and nothing else.
-async function fetchAccessTier(password: string): Promise<AccessTier | 'invalid'> {
+async function verifyPanelPassword(password: string): Promise<boolean> {
   const response = await fetch('/api/auth-tier', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -128,7 +126,7 @@ async function fetchAccessTier(password: string): Promise<AccessTier | 'invalid'
   }
 
   const data = (await response.json()) as { tier?: unknown }
-  return data.tier === 'admin' || data.tier === 'mod' ? data.tier : 'invalid'
+  return data.tier === 'admin'
 }
 
 export function LoginForm() {
@@ -262,15 +260,14 @@ export function LoginForm() {
     }
 
     try {
-      const tierResult = await fetchAccessTier(normalizedConfig.adminPassword)
-      if (tierResult === 'invalid') {
+      if (!(await verifyPanelPassword(normalizedConfig.adminPassword))) {
         throw new Error('Unauthorized')
       }
 
       await validateServerConnection(normalizedConfig)
 
       sessionStorage.setItem(LOGIN_TRANSITION_SESSION_KEY, '1')
-      setConfig({ ...normalizedConfig, accessTier: tierResult }, { rememberMe })
+      setConfig(normalizedConfig, { rememberMe })
     } catch (err) {
       const rawMessage = err instanceof Error ? err.message : 'Unknown error'
       const message = toFriendlyValidationMessage(rawMessage)

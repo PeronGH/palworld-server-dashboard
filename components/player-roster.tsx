@@ -51,25 +51,11 @@ interface PlayerRosterProps {
   search: string
   /** Called after a successful kick/ban so the owner can refresh its roster. */
   onAfterAction?: () => void
-  /** 'widget' keeps the row action menu always visible for touch screens. */
-  variant?: 'sidebar' | 'widget'
   className?: string
 }
 
-// Shared personnel ledger: watchlist tier + roster rows with kick/ban/unban
-// and watchlist toggle. Rendered by the full-admin sidebar
-// (OnlinePlayersPanel) and by the mod-tier ModWidget. Extracted 2026-07-10
-// for the two-tier password build — behavior matches the former inline
-// sidebar rendering exactly.
-// Accounts hidden from the MOD-tier widget only. Exact userId match — admin sidebar shows everyone.
-const MOD_WIDGET_HIDDEN_USERIDS = new Set(
-  (process.env.NEXT_PUBLIC_MOD_WIDGET_HIDDEN_USERIDS ?? '')
-    .split(',')
-    .map((userId) => userId.trim())
-    .filter(Boolean)
-)
-
-export function PlayerRoster({ search, onAfterAction, variant = 'sidebar', className }: PlayerRosterProps) {
+// Watchlist tier + roster rows with kick/ban/unban and watchlist toggle.
+export function PlayerRoster({ search, onAfterAction, className }: PlayerRosterProps) {
   const { apiCall, players, addBannedPlayer, bannedPlayers, removeBannedPlayer } = useServer()
   const [confirmAction, setConfirmAction] = useState<{ type: 'kick' | 'ban'; player: Player } | null>(null)
 
@@ -155,22 +141,12 @@ export function PlayerRoster({ search, onAfterAction, variant = 'sidebar', class
           player.userId.toLowerCase().includes(searchQuery)
         )
       : players
-    const scoped = variant === 'widget'
-      ? base.filter((player) => !MOD_WIDGET_HIDDEN_USERIDS.has(player.userId))
-      : base
     // Default sort: alphabetical by display name (owner order 2026-07-10)
-    return [...scoped].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
-  }, [players, searchQuery, variant])
+    return [...base].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+  }, [players, searchQuery])
 
   const watchedPlayers = useMemo(() => filteredPlayers.filter((p) => watchlist.has(getPlayerKey(p))), [filteredPlayers, watchlist])
   const regularPlayers = useMemo(() => filteredPlayers.filter((p) => !watchlist.has(getPlayerKey(p))), [filteredPlayers, watchlist])
-
-  // Sidebar keeps the hover-reveal action button; the widget targets phones,
-  // where there is no hover — actions stay visible.
-  const actionTriggerClass =
-    variant === 'widget'
-      ? 'h-9 w-9'
-      : 'h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity'
 
   const renderPlayerRow = (player: Player) => {
     const isBanned = bannedPlayerIds.has(player.userId)
@@ -212,7 +188,7 @@ export function PlayerRoster({ search, onAfterAction, variant = 'sidebar', class
             <Button
               variant="ghost"
               size="icon"
-              className={actionTriggerClass}
+              className="h-8 w-8 opacity-0 group-hover:opacity-100 transition-opacity"
             >
               <MoreVerticalIcon className="w-4 h-4" />
             </Button>

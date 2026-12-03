@@ -95,8 +95,7 @@ export function OnlinePlayersPanel() {
   return (
     <aside className="flex h-full w-80 min-h-0">
       {/* Dechromed sidebar (owner order): InfoPanel container styling kept, no title/subtitle/icon rows —
-          starts straight at the search + refresh controls. Row rendering + actions live in the shared
-          PlayerRoster (also used by the mod-tier widget). */}
+          starts straight at the search + refresh controls. Row rendering + actions live in the shared */}
       <div className="relative flex h-full min-h-0 w-full flex-col overflow-hidden rounded border border-border/50 bg-card/50 p-3 backdrop-blur-sm sm:p-4">
         <div className="mb-3 grid grid-cols-2 gap-1 rounded-md bg-secondary/40 p-1">
           <Button

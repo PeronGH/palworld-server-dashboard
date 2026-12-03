@@ -25,7 +25,6 @@ func testConfig(t *testing.T) Config {
 		Port:                   "0",
 		PanelAuthFile:          filepath.Join(dir, "panel-auth.json"),
 		PanelInitialAdminPass:  "admin-secret",
-		PanelInitialModPass:    "mod-secret",
 		PalworldRestURL:        "http://127.0.0.1:8212",
 		PalworldAdminPassword:  "game-secret",
 		PublicViewEnabled:      false,
@@ -39,114 +38,27 @@ func TestAuthStoreAndPasswordUpdates(t *testing.T) {
 	cfg := testConfig(t)
 	store := NewAuthStore(cfg)
 
-	if got := store.VerifyTier("admin-secret"); got != TierAdmin {
-		t.Fatalf("expected admin, got %q", got)
+	if !store.VerifyAdmin("admin-secret") {
+		t.Fatalf("expected admin")
 	}
-	if got := store.VerifyTier("mod-secret"); got != TierMod {
-		t.Fatalf("expected mod, got %q", got)
-	}
-	if got := store.VerifyTier("wrong"); got != TierInvalid {
-		t.Fatalf("expected invalid, got %q", got)
-	}
-	if !store.IsModEnabled() {
-		t.Fatal("expected mod tier enabled")
+	if store.VerifyAdmin("wrong") {
+		t.Fatalf("expected invalid")
 	}
 
 	if err := store.SetAdminPassword("new-admin-pw"); err != nil {
 		t.Fatalf("SetAdminPassword: %v", err)
 	}
-	if got := store.VerifyTier("admin-secret"); got != TierInvalid {
-		t.Fatalf("old admin password should fail after change, got %q", got)
+	if store.VerifyAdmin("admin-secret") {
+		t.Fatalf("old admin password should fail after change")
 	}
-	if got := store.VerifyTier("new-admin-pw"); got != TierAdmin {
-		t.Fatalf("new admin password should work, got %q", got)
+	if !store.VerifyAdmin("new-admin-pw") {
+		t.Fatalf("new admin password should work")
 	}
 
 	// Reload from disk to verify persistence and scrypt format.
 	reloaded := NewAuthStore(cfg)
-	if got := reloaded.VerifyTier("new-admin-pw"); got != TierAdmin {
-		t.Fatalf("reloaded store did not verify admin password: %q", got)
-	}
-
-	if err := reloaded.SetModPassword(nil); err != nil {
-		t.Fatalf("SetModPassword(nil): %v", err)
-	}
-	if reloaded.IsModEnabled() {
-		t.Fatal("expected mod tier disabled")
-	}
-	if got := reloaded.VerifyTier("mod-secret"); got != TierInvalid {
-		t.Fatalf("disabled mod password should fail, got %q", got)
-	}
-}
-
-func TestModTierAllowlistAndTraversalDefense(t *testing.T) {
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") == "" {
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"path":"` + r.URL.Path + `"}`))
-	}))
-	defer upstream.Close()
-
-	cfg := testConfig(t)
-	cfg.PalworldRestURL = upstream.URL
-	srv := New(cfg, nil)
-	srv.world.poll(context.Background())
-	h := srv.Handler()
-
-	// Allowed for mod
-	req := httptest.NewRequest(http.MethodGet, "/api/palworld/players", nil)
-	req.Header.Set(adminPasswordHeader, "mod-secret")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("mod GET players expected 200, got %d: %s", rec.Code, rec.Body.String())
-	}
-
-	// Blocked for mod: shutdown, settings, encoded traversal, and literal traversal
-	blocked := []struct {
-		method string
-		path   string
-	}{
-		{http.MethodPost, "/api/palworld/shutdown"},
-		{http.MethodGet, "/api/palworld/settings"},
-		{http.MethodPost, "/api/palworld/players%2F..%2Fshutdown"},
-	}
-	for _, tc := range blocked {
-		req := httptest.NewRequest(tc.method, tc.path, nil)
-		req.Header.Set(adminPasswordHeader, "mod-secret")
-		rec := httptest.NewRecorder()
-		h.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("mod %s %s expected 403, got %d: %s", tc.method, tc.path, rec.Code, rec.Body.String())
-		}
-	}
-
-	// Go ServeMux redirects uncleaned '..' paths; following the redirect still 403s.
-	req = httptest.NewRequest(http.MethodPost, "/api/palworld/kick/../shutdown", nil)
-	req.Header.Set(adminPasswordHeader, "mod-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusTemporaryRedirect {
-		t.Fatalf("expected 307 canonical redirect for .. path, got %d", rec.Code)
-	}
-	req = httptest.NewRequest(http.MethodPost, rec.Header().Get("Location"), nil)
-	req.Header.Set(adminPasswordHeader, "mod-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("followed redirect expected 403, got %d", rec.Code)
-	}
-
-	// Admin can reach settings
-	req = httptest.NewRequest(http.MethodGet, "/api/palworld/settings", nil)
-	req.Header.Set(adminPasswordHeader, "admin-secret")
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("admin GET settings expected 200, got %d", rec.Code)
+	if !reloaded.VerifyAdmin("new-admin-pw") {
+		t.Fatalf("reloaded store did not verify admin password")
 	}
 }
 
@@ -292,19 +204,10 @@ func TestServerRestartAndDemoMode(t *testing.T) {
 	srv := New(cfg, nil)
 	h := srv.Handler()
 
-	// Mod cannot restart
-	req := httptest.NewRequest(http.MethodPost, "/api/server-restart", bytes.NewBufferString(`{"waittime":60,"message":"Reboot"}`))
-	req.Header.Set(adminPasswordHeader, "mod-secret")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("mod restart expected 403, got %d", rec.Code)
-	}
-
 	// Admin writes restart request + cancel files
-	req = httptest.NewRequest(http.MethodPost, "/api/server-restart", bytes.NewBufferString(`{"waittime":60,"message":"Reboot"}`))
+	req := httptest.NewRequest(http.MethodPost, "/api/server-restart", bytes.NewBufferString(`{"waittime":60,"message":"Reboot"}`))
 	req.Header.Set(adminPasswordHeader, "admin-secret")
-	rec = httptest.NewRecorder()
+	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("admin restart expected 200, got %d: %s", rec.Code, rec.Body.String())

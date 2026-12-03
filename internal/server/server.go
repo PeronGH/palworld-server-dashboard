@@ -24,15 +24,6 @@ const (
 	maxChatMessage   = 1000
 )
 
-var modTierAllowlist = map[string]struct{}{
-	"GET players":  {},
-	"GET info":     {},
-	"GET metrics":  {},
-	"POST kick":    {},
-	"POST ban":     {},
-	"POST unban":   {},
-}
-
 type Server struct {
 	cfg        Config
 	auth       *AuthStore
@@ -67,8 +58,6 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("POST /api/auth-tier", s.handleAuthTier)
-	mux.HandleFunc("GET /api/panel-auth/mod-password", s.handleGetModPassword)
-	mux.HandleFunc("POST /api/panel-auth/mod-password", s.handlePostModPassword)
 	mux.HandleFunc("POST /api/panel-auth/admin-password", s.handlePostAdminPassword)
 	mux.HandleFunc("GET /api/palworld/{path...}", s.handlePalworldProxy)
 	mux.HandleFunc("POST /api/palworld/{path...}", s.handlePalworldProxy)
@@ -107,20 +96,18 @@ func readJSONBody(r *http.Request, dst any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, maxBodyBytes)).Decode(dst)
 }
 
-func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request) (AccessTier, bool) {
+func (s *Server) authenticateRequest(w http.ResponseWriter, r *http.Request) bool {
 	ip := s.limiter.ClientIP(r)
 	if s.limiter.IsLockedOut(ip) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many attempts. Try again later."})
-		return TierInvalid, false
+		return false
 	}
-	presented := r.Header.Get(adminPasswordHeader)
-	tier := s.auth.VerifyTier(presented)
-	if tier == TierInvalid {
+	if !s.auth.VerifyAdmin(r.Header.Get(adminPasswordHeader)) {
 		s.limiter.RecordFailure(ip)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
-		return TierInvalid, false
+		return false
 	}
-	return tier, true
+	return true
 }
 
 func (s *Server) handleAuthTier(w http.ResponseWriter, r *http.Request) {
@@ -131,80 +118,16 @@ func (s *Server) handleAuthTier(w http.ResponseWriter, r *http.Request) {
 
 	ip := s.limiter.ClientIP(r)
 	if s.limiter.IsLockedOut(ip) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"tier": string(TierInvalid), "error": "rate_limited"})
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"tier": "invalid", "error": "rate_limited"})
 		return
 	}
 
-	tier := s.auth.VerifyTier(body.Password)
-	if tier == TierInvalid {
+	tier := "admin"
+	if !s.auth.VerifyAdmin(body.Password) {
 		s.limiter.RecordFailure(ip)
+		tier = "invalid"
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"tier": string(tier)})
-}
-
-func (s *Server) handleGetModPassword(w http.ResponseWriter, r *http.Request) {
-	ip := s.limiter.ClientIP(r)
-	if s.limiter.IsLockedOut(ip) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many attempts. Try again later."})
-		return
-	}
-	if !s.auth.VerifyAdmin(r.Header.Get(adminPasswordHeader)) {
-		s.limiter.RecordFailure(ip)
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin access required."})
-		return
-	}
-	modEnabled := s.auth.IsModEnabled()
-	writeJSON(w, http.StatusOK, map[string]bool{"modEnabled": modEnabled})
-}
-
-func (s *Server) handlePostModPassword(w http.ResponseWriter, r *http.Request) {
-	ip := s.limiter.ClientIP(r)
-	if s.limiter.IsLockedOut(ip) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many attempts. Try again later."})
-		return
-	}
-	if !s.auth.VerifyAdmin(r.Header.Get(adminPasswordHeader)) {
-		s.limiter.RecordFailure(ip)
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin access required."})
-		return
-	}
-
-	var rawBody map[string]any
-	if err := readJSONBody(r, &rawBody); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body."})
-		return
-	}
-
-	val, present := rawBody["modPassword"]
-	disable := false
-	var modPassword string
-	if !present || val == nil {
-		disable = true
-	} else if str, ok := val.(string); ok {
-		modPassword = str
-	} else {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "modPassword must be a string or null."})
-		return
-	}
-
-	if !disable && utf8.RuneCountInString(modPassword) < minPasswordLen {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error": fmt.Sprintf("Mod password must be at least %d characters.", minPasswordLen),
-		})
-		return
-	}
-
-	var pwPtr *string
-	if !disable {
-		pwPtr = &modPassword
-	}
-	if err := s.auth.SetModPassword(pwPtr); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{
-			"error": fmt.Sprintf("Failed to update mod access: %v", err),
-		})
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"success": true, "modEnabled": !disable})
+	writeJSON(w, http.StatusOK, map[string]string{"tier": tier})
 }
 
 func (s *Server) handlePostAdminPassword(w http.ResponseWriter, r *http.Request) {
@@ -269,8 +192,7 @@ func extractProxySegments(r *http.Request) ([]string, string, bool) {
 }
 
 func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
-	tier, ok := s.authenticateRequest(w, r)
-	if !ok {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 
@@ -278,15 +200,6 @@ func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
 	if !valid {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid proxy path"})
 		return
-	}
-
-	if tier == TierMod {
-		if _, allowed := modTierAllowlist[r.Method+" "+decodedPath]; !allowed {
-			writeJSON(w, http.StatusForbidden, map[string]string{
-				"error": fmt.Sprintf("Forbidden: %q is not available to the mod tier", r.Method+" /"+decodedPath),
-			})
-			return
-		}
 	}
 
 	if r.Method == http.MethodGet {
@@ -338,8 +251,7 @@ func (s *Server) handlePalworldProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
-	tier, ok := s.authenticateRequest(w, r)
-	if !ok {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 
@@ -358,10 +270,8 @@ func (s *Server) handleServerSnapshot(w http.ResponseWriter, r *http.Request) {
 		"players":    world.Players,
 		"playerHues": playerHues,
 		"bases":      world.Bases,
-	}
-	if tier == TierAdmin {
-		resp["fpsHistory"] = ReadFpsRing(s.cfg.FpsHistoryFile)
-		resp["playerActivity"] = ReadPlayerActivity(s.cfg.PlayerActivityFile)
+		"fpsHistory":     ReadFpsRing(s.cfg.FpsHistoryFile),
+		"playerActivity": ReadPlayerActivity(s.cfg.PlayerActivityFile),
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -387,31 +297,14 @@ func (s *Server) cachedRead(endpoint string) (func(http.ResponseWriter), bool) {
 }
 
 func (s *Server) handleFpsHistory(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.authenticateRequest(w, r); !ok {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, ReadFpsRing(s.cfg.FpsHistoryFile))
 }
 
-func (s *Server) requireAdminForChat(w http.ResponseWriter, r *http.Request) bool {
-	ip := s.limiter.ClientIP(r)
-	if s.limiter.IsLockedOut(ip) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many attempts."})
-		return false
-	}
-	tier := s.auth.VerifyTier(r.Header.Get(adminPasswordHeader))
-	if tier == TierInvalid {
-		s.limiter.RecordFailure(ip)
-	}
-	if tier != TierAdmin {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
-		return false
-	}
-	return true
-}
-
 func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdminForChat(w, r) {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 	raw, err := ReadChatLog(r.Context(), s.cfg)
@@ -424,7 +317,7 @@ func (s *Server) handleGetChat(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdminForChat(w, r) {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 	var body struct {
@@ -458,20 +351,8 @@ func (s *Server) handlePostChat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
-func (s *Server) requireAdminForRestart(w http.ResponseWriter, r *http.Request) bool {
-	tier, ok := s.authenticateRequest(w, r)
-	if !ok {
-		return false
-	}
-	if tier != TierAdmin {
-		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden: server restart is admin-only"})
-		return false
-	}
-	return true
-}
-
 func (s *Server) handlePostRestart(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdminForRestart(w, r) {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 
@@ -529,7 +410,7 @@ func (s *Server) handlePostRestart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteRestart(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAdminForRestart(w, r) {
+	if !s.authenticateRequest(w, r) {
 		return
 	}
 	payload, _ := json.Marshal(map[string]any{"cancelledAt": time.Now().UnixMilli()})

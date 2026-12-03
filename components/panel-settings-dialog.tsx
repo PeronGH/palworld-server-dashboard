@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { useServer } from '@/lib/server-context'
-import { buildPalworldProxyHeaders } from '@/lib/palworld'
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -31,8 +30,6 @@ export function PanelSettingsDialog({
   const [currentPw, setCurrentPw] = useState('')
   const [newPw, setNewPw] = useState('')
   const [confirmPw, setConfirmPw] = useState('')
-  const [modPw, setModPw] = useState('')
-  const [modEnabled, setModEnabled] = useState(false)
   const [busy, setBusy] = useState(false)
   const contentRef = useRef<HTMLDivElement>(null)
 
@@ -56,17 +53,8 @@ export function PanelSettingsDialog({
       setCurrentPw('')
       setNewPw('')
       setConfirmPw('')
-      setModPw('')
-      return
     }
-    if (!config) return
-    fetch('/api/panel-auth/mod-password', { headers: buildPalworldProxyHeaders(config), cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (d && typeof d.modEnabled === 'boolean') setModEnabled(d.modEnabled)
-      })
-      .catch(() => {})
-  }, [open, config])
+  }, [open])
 
   const changeAdminPassword = async () => {
     if (newPw.length < MIN_LEN) {
@@ -97,37 +85,6 @@ export function PanelSettingsDialog({
       setConfirmPw('')
     } catch {
       toast.error('Failed to change password')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const submitMod = async (disable: boolean) => {
-    if (!config) return
-    if (!disable && modPw.length < MIN_LEN) {
-      toast.error(`Mod password must be at least ${MIN_LEN} characters`)
-      return
-    }
-    setBusy(true)
-    try {
-      const headers = new Headers(buildPalworldProxyHeaders(config))
-      headers.set('Content-Type', 'application/json')
-      const res = await fetch('/api/panel-auth/mod-password', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ modPassword: disable ? null : modPw }),
-      })
-      const data = await res.json().catch(() => ({}))
-      if (!res.ok) {
-        toast.error(data.error || 'Failed to update mod access')
-        return
-      }
-      const wasEnabled = modEnabled
-      setModEnabled(!disable)
-      setModPw('')
-      toast.success(disable ? 'Mod access disabled' : wasEnabled ? 'Mod password updated' : 'Mod access enabled')
-    } catch {
-      toast.error('Failed to update mod access')
     } finally {
       setBusy(false)
     }
@@ -164,34 +121,6 @@ export function PanelSettingsDialog({
             </Button>
           </section>
 
-          <div className="h-px bg-border/60" />
-
-          {/* Mod access */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold uppercase tracking-[0.16em] text-foreground/80">Mod Access</p>
-              <span className={`font-mono text-[10px] uppercase tracking-[0.16em] ${modEnabled ? 'text-primary' : 'text-muted-foreground'}`}>
-                {modEnabled ? 'Enabled' : 'Disabled'}
-              </span>
-            </div>
-            <p className="text-[11px] leading-relaxed text-muted-foreground">
-              A second login that can kick/ban players and view the roster, but nothing else.
-            </p>
-            <div className="space-y-1">
-              <FieldLabel htmlFor="panel-mod-pw">{modEnabled ? 'New mod password' : 'Mod password'}</FieldLabel>
-              <Input id="panel-mod-pw" type="password" autoComplete="new-password" value={modPw} onChange={(e) => setModPw(e.target.value)} />
-            </div>
-            <div className="flex gap-2">
-              <Button size="sm" onClick={() => submitMod(false)} disabled={busy || modPw.length < MIN_LEN} className="flex-1">
-                {modEnabled ? 'Update password' : 'Enable mod access'}
-              </Button>
-              {modEnabled && (
-                <Button size="sm" variant="outline" onClick={() => submitMod(true)} disabled={busy} className="flex-1 !border-red-500/60 !text-red-300 hover:!bg-red-500/15">
-                  Disable
-                </Button>
-              )}
-            </div>
-          </section>
         </div>
 
         <AlertDialogFooter>
