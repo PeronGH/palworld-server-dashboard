@@ -1,6 +1,5 @@
 import os from 'node:os'
 import { PHASE_DEVELOPMENT_SERVER } from 'next/constants.js'
-import nextra from 'nextra'
 
 function getAllowedDevOrigins() {
   const allowedOrigins = new Set(['localhost', '127.0.0.1'])
@@ -15,10 +14,6 @@ function getAllowedDevOrigins() {
 
   return Array.from(allowedOrigins)
 }
-
-const withNextra = nextra({
-  contentDirBasePath: '/docs',
-})
 
 export default function createNextConfig(phase) {
   const isDev = phase === PHASE_DEVELOPMENT_SERVER
@@ -46,12 +41,7 @@ export default function createNextConfig(phase) {
       : {
           output: 'export',
         }),
-    turbopack: {
-      resolveAlias: {
-        'next-mdx-import-source-file': './mdx-components.tsx',
-      },
-    },
   }
 
-  return withNextra(nextConfig)
+  return nextConfig
 }

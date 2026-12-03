@@ -4,7 +4,6 @@ ENV NEXT_TELEMETRY_DISABLED=1
 WORKDIR /app
 
 COPY package.json bun.lock ./
-COPY scripts/patch-nextra-theme-docs.mjs ./scripts/patch-nextra-theme-docs.mjs
 RUN bun install --frozen-lockfile
 
 COPY . .

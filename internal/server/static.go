@@ -14,7 +14,7 @@ import (
 )
 
 // NewStaticHandler serves a Next.js static export filesystem (embedded or on disk).
-// It resolves clean URLs (/view -> view.html, /docs/security -> docs/security.html),
+// It resolves clean URLs (/view -> view.html),
 // serves exact assets with appropriate caching, and falls back to 404.html.
 func NewStaticHandler(fsys fs.FS) http.Handler {
 	files := &staticFiles{fsys: fsys}
@@ -39,7 +39,7 @@ func NewStaticHandler(fsys fs.FS) http.Handler {
 			return
 		}
 
-		// 1. Exact file match (assets, _next/*, _pagefind/*, *.txt RSC payloads, icons, etc.)
+		// 1. Exact file match (assets, _next/*, *.txt RSC payloads, icons, etc.)
 		if files.serve(w, r, rel, strings.HasPrefix(rel, "_next/static/")) {
 			return
 		}

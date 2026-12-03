@@ -33,10 +33,6 @@ pnpm-debug.log*
 .vscode/
 .idea/
 
-# Generated search index
-.pagefind-site/
-public/_pagefind/
-
 # Test output
 coverage/
 .nyc_output/
